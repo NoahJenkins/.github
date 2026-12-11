@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "defaultBranch": "main",
+  "ci": {
+    "requiredChecks": ["test"]
+  },
+  "eligibility": {
+    "authors": ["dependabot[bot]"],
+    "updates": { "npm_and_yarn": "all" },
+    "maxChangedFiles": 32
+  },
+  "repair": {
+    "editable": ["app/**", "src/**", "package.json", "next.config.mjs"],
+    "limits": { "repairPerPr": 2, "reviewPerPr": 2, "dailyModelTasks": 6 }
+  },
+  "validation": {
+    "image": "node:22-bookworm-slim@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "lockfile": { "path": "package-lock.json", "command": "npm install --package-lock-only --ignore-scripts" },
+    "install": "npm ci --ignore-scripts",
+    "commands": ["npm test"],
+    "timeoutMinutes": 15
+  },
+  "inference": {
+    "transport": "openai-compatible",
+    "endpoint": "https://ai-gateway.vercel.sh/v1",
+    "model": "openai/gpt-6-luna",
+    "budget": { "maxCalls": { "repair": 8, "review": 4 }, "maxOutputTokens": 16000 }
+  },
+  "review": { "originals": false },
+  "merge": {
+    "originals": "major",
+    "approve": "none",
+    "closeOriginal": true,
+    "production": { "kind": "none" }
+  }
+}

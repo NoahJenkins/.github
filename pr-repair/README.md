@@ -41,10 +41,18 @@ pull request always shows one named state: on its `pr-repair` check run
 (neutral when out of scope, so it never blocks another workflow's merge), on
 the `pr-repair status` issue, and in the run summary.
 
+`merge.originals` and `review.originals` are `true`, `false`, or `"major"`.
+`true` covers every eligible original. `"major"` covers only a semver major
+(`eligibility.kind === "major"`): a minor or patch stays on
+`waiting-merge-path` for the repository's existing workflow, and pr-repair
+does not review it. [`examples/pr-repair.json`](../examples/pr-repair.json) is
+that shape for a small Next.js site (npm, merge majors only).
+
 Where protection requires an up-to-date branch and pr-repair merges originals,
 a behind original is rebased by asking the update bot (with the approver token)
 or, without one, by the App updating the branch from the default branch once
-per head. Dependabot stops rebasing a branch someone else pushed to, so a
+per head. That refresh runs only for originals this policy merges, so a minor
+under `"major"` is left to the other workflow. Dependabot stops rebasing a branch someone else pushed to, so a
 refreshed original that later conflicts goes to a maintainer (`@dependabot
 recreate`). Without the approver token, a conflict waits for Dependabot to
 rebase it only where `.github/dependabot.yml` lets it: when every entry for the
@@ -212,7 +220,7 @@ from the credential-only `preflight` job.
    Contents, Issues, Pull requests, and Workflows write. Store its id as a
    variable and its private key in the controller environment.
 2. Put the provider credential in a separate inference environment.
-3. Add `.github/pr-repair.json` (keys below) and copy
+3. Add `.github/pr-repair.json` (keys below; [`examples/pr-repair.json`](../examples/pr-repair.json) is a small Next.js site that merges npm majors only) and copy
    [`examples/pr-repair.yml`](../examples/pr-repair.yml), pinning `@<full sha> # vX.Y.Z`
    (Dependabot keeps it current; see the repository README).
 4. Merge the caller. It reports status only until `PR_REPAIR_ENABLED` (or the
@@ -282,8 +290,8 @@ review, or merge.
 | `validation.image` | Digest-pinned image, or `runtime:<name>` to validate on the requested runtime. |
 | `validation.setup`, `lockfile`, `install`, `commands`, `dockerBuilds`, `env` | Trusted setup (image build), lockfile regeneration, install, checks (`--network=none`), image builds, plain env. |
 | `inference.*` | Transport (`openai-compatible`), model (one id or `{repair, review}`), endpoint, budget. `budget.maxAiCredits` is reserved and not enforced. |
-| `review.requireCodex`, `agentLogins`, `originals` | Codex signoff, agent logins whose obsolete threads may be resolved, review for originals. |
-| `merge.originals` | Let pr-repair merge green originals (otherwise the existing workflow does). |
+| `review.requireCodex`, `agentLogins`, `originals` | Codex signoff, agent logins whose obsolete threads may be resolved, and whether originals are reviewed: `true`, `false`, or `"major"` (a semver major only). A passing review is required before that original merges; a failing one reserves another review instead of merging. |
+| `merge.originals` | `true`, `false`, or `"major"`. `"major"` merges a green original only when the update is a semver major; anything else stays on `waiting-merge-path`. |
 | `merge.approve` | `none`, `app`, or `approver-token` (the caller passes the approver token to plan only). |
 | `merge.production` | `none`, `deployments` (`environment`, `creatorId`), or `workflow-run` (`workflow`, `requiredJobs`, `requiredSteps`, `promotedRef`). |
 | `merge.pauseBranches` | Extra same-repository branches whose queued auto-merge pauses with production. |

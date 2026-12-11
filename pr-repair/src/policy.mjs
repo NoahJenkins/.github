@@ -37,6 +37,15 @@ const PRODUCTION_KINDS = ["none", "deployments", "workflow-run"];
 const APPROVALS = ["none", "app", "approver-token"];
 
 const isObj = (v) => v && typeof v === "object" && !Array.isArray(v);
+
+// true: every eligible original. "major": only a semver major. false: none.
+// Any other string (or any other type) is rejected.
+function originalsFlag(value, where, errors) {
+  if (value === undefined || value === false) return false;
+  if (value === true || value === "major") return value;
+  errors.push(`${where} must be true, false, or "major"`);
+  return false;
+}
 const strings = (v) => Array.isArray(v) && v.every((s) => typeof s === "string" && s.length > 0 && s.length < 300);
 const posInt = (v, max = 1e6) => Number.isSafeInteger(v) && v >= 1 && v <= max;
 const digestPinned = (image) => typeof image === "string" && /^[a-z0-9._/-]+(?::[\w.-]+)?@sha256:[0-9a-f]{64}$/.test(image);
@@ -172,9 +181,11 @@ export function parsePolicy(raw) {
   if (rv.agentLogins !== undefined && (!strings(rv.agentLogins) || rv.agentLogins.some((a) => !a.endsWith("[bot]")))) {
     e.push("review.agentLogins may list only bot accounts; human threads are never resolved automatically");
   }
+  const reviewOriginals = originalsFlag(isObj(rv) ? rv.originals : undefined, "review.originals", e);
 
   const m = raw.merge ?? {};
   if (isObj(m)) only(m, ["originals", "approve", "closeOriginal", "production", "pauseBranches"], "merge", e);
+  const mergeOriginals = originalsFlag(isObj(m) ? m.originals : undefined, "merge.originals", e);
   if (m.approve !== undefined && !APPROVALS.includes(m.approve)) e.push(`merge.approve must be one of ${APPROVALS.join(", ")}`);
   const prod = m.production ?? { kind: "none" };
   if (!isObj(prod) || !PRODUCTION_KINDS.includes(prod.kind)) e.push(`merge.production.kind must be one of ${PRODUCTION_KINDS.join(", ")}`);
@@ -215,9 +226,9 @@ export function parsePolicy(raw) {
       endpoint: inf.endpoint ?? null,
       budget: inf.budget ?? null,
     },
-    review: { requireCodex: rv.requireCodex === true, agentLogins: rv.agentLogins ?? [], originals: rv.originals === true },
+    review: { requireCodex: rv.requireCodex === true, agentLogins: rv.agentLogins ?? [], originals: reviewOriginals },
     merge: {
-      originals: m.originals === true,
+      originals: mergeOriginals,
       approve: m.approve ?? "none",
       closeOriginal: m.closeOriginal !== false,
       production: prod,
