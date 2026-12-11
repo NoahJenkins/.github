@@ -23,7 +23,10 @@ export const STATES = Object.freeze({
   "needs-human": "A maintainer must act on this pull request.",
 });
 
-const BLOCKED = new Set(["missing-configuration", "unsupported-scope", "conflict", "exhausted", "production-paused", "needs-human"]);
+// States a maintainer has to look at. reconcile labels the original with
+// needs-human for each of these; unsupported-scope only when the ecosystem is
+// one the policy lists.
+export const BLOCKED = new Set(["missing-configuration", "unsupported-scope", "conflict", "exhausted", "production-paused", "needs-human"]);
 export const conclusionFor = (state) => (state === "resolved" || state === "queued-merge" ? "success" : BLOCKED.has(state) ? "action_required" : "neutral");
 
 const out = (state, action = "none", detail = STATES[state], extra = {}) => ({ state, action, detail, ...extra });

@@ -65,6 +65,21 @@ goes to a maintainer (`@dependabot rebase`) instead.
 | `queued-merge` | Native auto-merge is queued for the validated head. |
 | `resolved` | The replacement merged and the original closed. |
 
+## Finding stuck updates
+
+Originals in a blocked state carry the `needs-human` label. Filter with
+`is:open is:pr label:needs-human`. The states are `needs-human`, `exhausted`,
+`conflict`, `missing-configuration`, `production-paused`, and
+`unsupported-scope` when the update's ecosystem is one `eligibility.updates`
+lists. An update outside the policy is left unlabeled, and pr-repair makes no
+label request for it.
+
+The label is removed when that state clears or the update resolves, including
+`queued-merge` and `resolved`. pr-repair creates the label once when the
+repository does not have it. It posts no comment and mentions nobody. When the
+label is already correct it makes no label request. Adding and removing it
+uses the Issues permission the controller App already has.
+
 ## Eligibility
 
 - Originals: open, same-repository pull requests from a bot listed in

@@ -1,14 +1,15 @@
 // plan mode: reconcile every eligible pull request, take the non-model steps,
 // reserve model and sync work durably, and publish an actionable status.
-import { NO_CHANGE, conclusionFor, decide, STATES } from "./decide.mjs";
+import { BLOCKED, NO_CHANGE, conclusionFor, decide, STATES } from "./decide.mjs";
 import { digest } from "./digest.mjs";
-import { REPLACEMENT_PREFIX, dependabotRebases, originalEligibility, parseProvenance, replacementEligibility } from "./eligibility.mjs";
+import { REPLACEMENT_PREFIX, dependabotRebases, ecosystemOf, originalEligibility, parseProvenance, replacementEligibility } from "./eligibility.mjs";
 import { encodeLedger, mark, marked, prune, readLedger, reserve, RESERVATION_TTL, transition, usage } from "./ledger.mjs";
 import { inferenceGaps } from "./policy.mjs";
 import { driftOverlap, fieldFilesAt, fileAt, originalRequest, soundRefreshes, syncFor } from "./repo.mjs";
 import { STATUS_CHECK, ciState, classifyThreads, codexState, environmentFailure, findingFiles, productionHealth, reviewResult, reviewThreads } from "./signals.mjs";
 
 export const STATE_LABEL = "pr-repair";
+export const NEEDS_HUMAN_LABEL = "needs-human";
 const DASHBOARD = "<!-- pr-repair-dashboard:v1 -->";
 const MAX_TASKS = 6;
 const UPDATED = "Last change: ";
@@ -90,6 +91,49 @@ async function environmentEvidence(ctx, checks, ci) {
 
 async function checksAt(ctx, sha) {
   return ctx.gh.paginate(`/repos/${ctx.repo}/commits/${sha}/check-runs?filter=latest`, { key: "check_runs" });
+}
+
+// "add" or "remove" the needs-human label, or "skip" when this pull request is
+// outside the policy and must not be touched. unsupported-scope is labelled
+// only for an ecosystem eligibility.updates lists.
+export function backstopLabel(state, pr, policy) {
+  if (state === "unsupported-scope") {
+    const eco = ecosystemOf(pr.head?.ref);
+    if (!eco || policy.eligibility.updates[eco] === undefined) return "skip";
+    return "add";
+  }
+  return BLOCKED.has(state) ? "add" : "remove";
+}
+
+const labelNames = (pr) => (pr.labels ?? []).map((l) => (typeof l === "string" ? l : l.name));
+
+async function ensureNeedsHumanLabel(ctx) {
+  if (ctx.needsHumanLabelReady) return;
+  try {
+    await ctx.gh.post(`/repos/${ctx.repo}/labels`, {
+      name: NEEDS_HUMAN_LABEL,
+      color: "B60205",
+      description: "pr-repair: a maintainer must act on this update",
+    });
+  } catch (e) {
+    if (e.status !== 422) throw e;
+  }
+  ctx.needsHumanLabelReady = true;
+}
+
+// Labels the original only. No comment, no mention. No request when the label
+// is already what this state requires. Creating the label is once per run.
+async function syncNeedsHumanLabel(ctx, pr, state) {
+  const action = backstopLabel(state, pr, ctx.policy);
+  if (action === "skip") return;
+  const has = labelNames(pr).includes(NEEDS_HUMAN_LABEL);
+  if ((action === "add" && has) || (action === "remove" && !has)) return;
+  if (action === "add") {
+    await ensureNeedsHumanLabel(ctx);
+    await ctx.gh.post(`/repos/${ctx.repo}/issues/${pr.number}/labels`, { labels: [NEEDS_HUMAN_LABEL] });
+    return;
+  }
+  await ctx.gh.del(`/repos/${ctx.repo}/issues/${pr.number}/labels/${encodeURIComponent(NEEDS_HUMAN_LABEL)}`);
 }
 
 export async function setStatusCheck(ctx, sha, decision, number, { conclusion = conclusionFor(decision.state) } = {}) {
@@ -418,6 +462,7 @@ export async function runPlan(ctx) {
       if (ctx.enabled && (eligibility.eligible || o.head.repo?.full_name === repo)) {
         await setStatusCheck(ctx, target.head.sha, d, o.number, d.state === "unsupported-scope" ? { conclusion: "neutral" } : {});
         if (target !== o && !r?.merged) await setStatusCheck(ctx, o.head.sha, { ...d, detail: `Replacement #${target.number}: ${d.detail}` }, o.number);
+        await syncNeedsHumanLabel(ctx, o, d.state);
       }
     } catch (e) {
       ctx.log(`#${listed.number}: evaluation failed: ${e.message}`);

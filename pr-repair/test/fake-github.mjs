@@ -15,6 +15,7 @@ export class FakeGitHub {
     this.writes = [];
     this.runs = [];
     this.jobs = new Map(); // Actions job id (= check run id) -> {id, name, steps}
+    this.repoLabels = new Map();
     this.nextId = 1000;
   }
   commit(tree, parents = [], message = "c", author = "dependabot[bot]", fixed = null) {
@@ -23,7 +24,7 @@ export class FakeGitHub {
     return id;
   }
   pr(number, fields) {
-    this.pulls.set(number, { number, state: "open", draft: false, mergeable_state: "clean", auto_merge: null, node_id: `PR_${number}`, changed_files: 1, body: "", title: `PR ${number}`, user: { login: "dependabot[bot]", type: "Bot" }, base: { ref: "main", sha: this.refs.get("main") }, ...fields, head: { repo: { full_name: this.repo }, ...fields.head } });
+    this.pulls.set(number, { number, state: "open", draft: false, mergeable_state: "clean", auto_merge: null, node_id: `PR_${number}`, changed_files: 1, body: "", title: `PR ${number}`, labels: [], user: { login: "dependabot[bot]", type: "Bot" }, base: { ref: "main", sha: this.refs.get("main") }, ...fields, head: { repo: { full_name: this.repo }, ...fields.head } });
   }
   id() { return this.nextId++; }
   async get(path, opts = {}) {
@@ -130,7 +131,20 @@ export class FakeGitHub {
       this.checks.push(c);
       return c;
     }
-    if (path === `${r}/labels`) return {};
+    if (path === `${r}/labels`) {
+      if (this.repoLabels.has(body.name)) throw Object.assign(new Error("label exists"), { status: 422 });
+      const label = { name: body.name, color: body.color, description: body.description };
+      this.repoLabels.set(body.name, label);
+      return { ...label };
+    }
+    if ((m = path.match(new RegExp(`^${r}/issues/(\\d+)/labels$`)))) {
+      const pr = this.pulls.get(Number(m[1]));
+      if (!pr) throw new Error(`fake POST labels: no pull ${m[1]}`);
+      for (const name of body.labels ?? []) {
+        if (!pr.labels.some((l) => l.name === name)) pr.labels.push({ name });
+      }
+      return pr.labels.map((l) => ({ ...l }));
+    }
     if (path.match(/\/actions\/runs\/\d+\/rerun-failed-jobs$/)) return null;
     if ((m = path.match(/\/pulls\/(\d+)\/reviews$/))) {
       const review = { id: this.id(), pr: Number(m[1]), state: body.event === "APPROVE" ? "APPROVED" : body.event, commit_id: body.commit_id };
@@ -181,7 +195,15 @@ export class FakeGitHub {
   async put(path, body) { this.record("PUT", path, body); return {}; }
   async del(path) {
     this.record("DELETE", path);
-    const m = path.match(/git\/refs\/heads\/(.+)$/);
+    const r = `/repos/${this.repo}`;
+    let m = path.match(new RegExp(`^${r}/issues/(\\d+)/labels/([^/]+)$`));
+    if (m) {
+      const pr = this.pulls.get(Number(m[1]));
+      const name = decodeURIComponent(m[2]);
+      if (pr) pr.labels = pr.labels.filter((l) => l.name !== name);
+      return null;
+    }
+    m = path.match(/git\/refs\/heads\/(.+)$/);
     if (m) this.refs.delete(m[1]);
     return null;
   }
