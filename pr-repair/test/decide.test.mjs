@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { conclusionFor, decide } from "../src/decide.mjs";
 import { dependabotRebases, originalEligibility, replacementEligibility, updateKind } from "../src/eligibility.mjs";
+import { parsePolicy } from "../src/policy.mjs";
 import { policy } from "./fixtures.mjs";
 
 const H = (c) => c.repeat(40);
@@ -164,6 +166,45 @@ test("a green original follows the repository's existing merge path unless polic
   assert.equal(decide(snap({ policy: p, limits: p.repair.limits })).state, "waiting-merge-path");
   assert.equal(decide(snap()).action, "merge");
   assert.equal(decide(snap({ productionHealthy: false })).state, "production-paused");
+});
+
+test("merge.originals and review.originals of major follow semver kind", () => {
+  const p = policy((r) => ({ ...r, merge: { ...r.merge, originals: "major" }, review: { ...r.review, originals: "major" } }));
+  assert.equal(p.merge.originals, "major");
+  assert.equal(p.review.originals, "major");
+  const major = { ...snap().original, eligibility: { eligible: true, kind: "major" } };
+  const minor = { ...snap().original, eligibility: { eligible: true, kind: "non-major" } };
+  const base = { policy: p, limits: p.repair.limits };
+  // A green minor stays with the repository's existing workflow, and is not reviewed.
+  const minorDecision = decide(snap({ ...base, original: minor }));
+  assert.deepEqual([minorDecision.state, minorDecision.action], ["waiting-merge-path", "none"]);
+  const behindMinor = { ...minor, pr: pr(14, H("1"), { mergeable_state: "behind" }) };
+  assert.notEqual(decide(snap({ ...base, original: behindMinor })).action, "refresh");
+  // A green major is reviewed once, then merged. A failing review does not merge.
+  const needsReview = decide(snap({ ...base, original: major }));
+  assert.deepEqual([needsReview.state, needsReview.action], ["reviewing", "review"]);
+  const failed = { ...major, review: { verdict: "fail", head: H("1"), base: H("b") } };
+  assert.equal(decide(snap({ ...base, original: failed })).action, "review");
+  const passed = { ...major, review: { verdict: "pass", head: H("1"), base: H("b") } };
+  const merged = decide(snap({ ...base, original: passed }));
+  assert.deepEqual([merged.state, merged.action], ["queued-merge", "merge"]);
+  // true and false are unchanged. Any other string is rejected.
+  assert.equal(policy((r) => ({ ...r, merge: { ...r.merge, originals: true } })).merge.originals, true);
+  assert.equal(policy((r) => ({ ...r, merge: { ...r.merge, originals: false } })).merge.originals, false);
+  assert.equal(policy((r) => ({ ...r, review: { ...r.review, originals: false } })).review.originals, false);
+  for (const bad of ["minor", "all", "non-major", "Major", ""]) {
+    assert.throws(() => policy((r) => ({ ...r, merge: { ...r.merge, originals: bad } })), /merge\.originals must be true, false, or "major"/, bad);
+    assert.throws(() => policy((r) => ({ ...r, review: { ...r.review, originals: bad } })), /review\.originals must be true, false, or "major"/, bad);
+  }
+});
+
+test("examples/pr-repair.json merges npm majors for a small Next.js site", () => {
+  const raw = JSON.parse(readFileSync(new URL("../../examples/pr-repair.json", import.meta.url), "utf8"));
+  const p = parsePolicy(raw);
+  assert.equal(p.eligibility.updates.npm_and_yarn, "all");
+  assert.equal(p.merge.originals, "major");
+  assert.equal(p.review.originals, false);
+  assert.ok(p.validation.commands.includes("npm test"));
 });
 
 test("a replacement needs a fresh independent review for its exact head and base", () => {

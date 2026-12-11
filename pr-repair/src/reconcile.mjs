@@ -424,6 +424,10 @@ export async function runPlan(ctx) {
           r.threads = { obsolete: signedOff ? cls.obsolete.length : 0, blocking: signedOff ? cls.blocking.length : cls.blocking.length + cls.obsolete.length };
           const reviews = await gh.paginate(`/repos/${repo}/pulls/${target.number}/reviews`);
           r.approved = reviews.some((x) => x.state === "APPROVED" && x.commit_id === target.head.sha);
+        } else if (!r) {
+          // A review of the original itself (review.originals) is the same check
+          // the replacement path reads. No extra request: the checks are loaded.
+          s.original.review = reviewResult(checks, { appId: ctx.appId, head: o.head.sha, ledger });
         }
         s.replacement = r;
         const key = (k) => `${o.number}:${target.head.sha}:${k}`;

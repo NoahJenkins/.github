@@ -769,3 +769,62 @@ test("unsupported-scope is labelled only for an ecosystem the policy lists", asy
   assert.equal(labelOps(w.gh).filter((x) => String(x.path).includes("/issues/104/")).length, 0, "an ecosystem outside the policy is never touched");
   assert.equal(w.gh.comments.filter((c) => c.issue === 296 || c.issue === 104).length, 0);
 });
+
+// A package.json-only Dependabot update on top of the world's default branch.
+function npmBump(w, number, from, to, name = "next") {
+  const tree = new Map(w.gh.commits.get(w.gh.refs.get("main")).tree);
+  tree.set("package.json", JSON.stringify({ dependencies: { [name]: to } }));
+  const head = w.gh.commit(tree, [w.gh.refs.get("main")], `bump ${name}`, "dependabot[bot]");
+  const ref = `dependabot/npm_and_yarn/${name}-${to}`;
+  w.gh.refs.set(ref, head);
+  w.gh.pr(number, { title: `bump ${name} from ${from} to ${to}`, head: { ref, sha: head } });
+  w.ci(head, "success");
+  return head;
+}
+
+test("a green major with merge.originals major is queued and a green minor waits", async (t) => {
+  const w = world((p) => ({ ...p, merge: { ...p.merge, originals: "major", approve: "app" } }));
+  t.after(() => rmSync(w.checkout.dir, { recursive: true, force: true }));
+  npmBump(w, 15, "14.2.5", "15.0.0");
+  npmBump(w, 14, "14.2.5", "14.3.0");
+  const p = await runPlan(w.ctx);
+  assert.equal(p.rows.find((x) => x.number === 15).state, "queued-merge");
+  assert.equal(p.rows.find((x) => x.number === 14).state, "waiting-merge-path");
+  const merges = w.gh.writes.filter((x) => x.method === "GRAPHQL" && x.path === "enablePullRequestAutoMerge");
+  assert.deepEqual(merges.map((x) => x.body.id), ["PR_15"]);
+});
+
+test("review.originals major reserves exactly one review before merging a major", async (t) => {
+  const w = world((p) => ({
+    ...p,
+    review: { requireCodex: false, agentLogins: [], originals: "major" },
+    merge: { ...p.merge, originals: "major", approve: "app" },
+  }));
+  t.after(() => rmSync(w.checkout.dir, { recursive: true, force: true }));
+  const head = npmBump(w, 15, "14.2.5", "15.0.0");
+  npmBump(w, 14, "14.2.5", "14.3.0");
+  const first = await runPlan(w.ctx);
+  assert.equal(first.rows.find((x) => x.number === 14).state, "waiting-merge-path");
+  assert.equal(first.rows.find((x) => x.number === 15).state, "reviewing");
+  const reviews = first.tasks.filter((x) => x.root === 15);
+  assert.deepEqual(reviews.map((x) => x.kind), ["review"]);
+  assert.equal(first.tasks.filter((x) => x.root === 14).length, 0);
+
+  const out = mkdtempSync(join(tmpdir(), "pr-repair-major-review-"));
+  t.after(() => rmSync(out, { recursive: true, force: true }));
+  const files = w.gh.compare(w.main, head).files.map((f) => f.filename);
+  const review = reviews[0];
+  writeFileSync(join(out, "proposal.json"), JSON.stringify(seal({
+    task: review,
+    transport: "openai-compatible",
+    model: "deepseek/deepseek-v4-flash",
+    result: { verdict: "approve", summary: "The major is the requested version and nothing else.", coveredFiles: files, findings: [] },
+  })));
+  const app = { gh: w.gh, repo: w.gh.repo, policy: w.policy, log: () => {}, appId: w.gh.appId, botId: w.gh.botId, botLogin: w.gh.botLogin };
+  assert.equal((await runPublish(app, review, { proposalDir: out, validatedDir: out })).review, "approve");
+
+  const second = await runPlan({ ...w.ctx, now: NOW() });
+  assert.equal(second.rows.find((x) => x.number === 15).state, "queued-merge", second.rows.find((x) => x.number === 15).detail);
+  assert.equal(second.tasks.filter((x) => x.root === 15).length, 0, "the passing review is not repeated");
+  assert.equal(ledgerOf(w.gh).entries.filter((e) => e.kind === "review" && e.root === 15).length, 1);
+});

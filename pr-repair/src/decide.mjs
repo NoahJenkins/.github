@@ -31,6 +31,13 @@ export const conclusionFor = (state) => (state === "resolved" || state === "queu
 
 const out = (state, action = "none", detail = STATES[state], extra = {}) => ({ state, action, detail, ...extra });
 
+// policy.merge.originals and policy.review.originals are true, false, or "major".
+// "major" applies only when the original's update is a semver major.
+function originalsApply(flag, original) {
+  if (flag === true) return true;
+  return flag === "major" && original.eligibility?.kind === "major";
+}
+
 // s: snapshot assembled by reconcile.mjs; see the README for each field.
 export function decide(s) {
   const { policy, original: o, replacement: r, usage, limits } = s;
@@ -60,7 +67,7 @@ export function decide(s) {
   // Production pauses only merges pr-repair owns: its replacements, and
   // originals only where policy lets pr-repair merge them. Another workflow's
   // queued original is that workflow's to pause.
-  const pause = [r?.pr.auto_merge && r.pr.number, policy.merge.originals && o.pr.auto_merge && o.pr.number].filter(Boolean);
+  const pause = [r?.pr.auto_merge && r.pr.number, originalsApply(policy.merge.originals, o) && o.pr.auto_merge && o.pr.number].filter(Boolean);
   const paused = (state, detail) => out(state, pause.length ? "pause-merge" : "none", detail, pause.length ? { pause } : {});
 
   const inflight = (usage.open ?? [])[0];
@@ -83,9 +90,9 @@ export function decide(s) {
   if (target.mergeable_state === "behind" && s.strict) {
     if (r) {
       if (!s.marks.refresh) return out("waiting-ci", "refresh", `${label} is behind ${policy.defaultBranch}; refreshing once for this head.`);
-    } else if (policy.merge.originals && s.canAskRebase && !s.marks.rebase && t.ci.state === "success") {
+    } else if (originalsApply(policy.merge.originals, o) && s.canAskRebase && !s.marks.rebase && t.ci.state === "success") {
       return out("waiting-ci", "request-rebase", `${label} is behind ${policy.defaultBranch}; asking the update bot to rebase once for this head.`);
-    } else if (policy.merge.originals && !s.canAskRebase && !s.marks.refresh && t.ci.state === "success") {
+    } else if (originalsApply(policy.merge.originals, o) && !s.canAskRebase && !s.marks.refresh && t.ci.state === "success") {
       // No account Dependabot obeys: the App merges the default branch in (ark).
       return out("waiting-ci", "refresh", `${label} is behind ${policy.defaultBranch}; updating its branch once for this head.`);
     }
@@ -147,8 +154,10 @@ export function decide(s) {
 
   // Required checks pass on the current head.
   if (!r) {
-    if (!policy.merge.originals) return out("waiting-merge-path");
-    if (policy.review.originals && !o.review) return reviewOrPause(s, label);
+    if (!originalsApply(policy.merge.originals, o)) return out("waiting-merge-path");
+    // A failing review is not a signoff: another review is reserved, and the
+    // original is not merged, until one passes or the review budget is used.
+    if (originalsApply(policy.review.originals, o) && o.review?.verdict !== "pass") return reviewOrPause(s, label);
     if (!s.productionHealthy) return paused("production-paused", s.productionReason);
     if (o.pr.auto_merge?.enabled_by?.login === s.botLogin) return out("queued-merge");
     return out("queued-merge", "merge", `${label} passed required checks; queueing native auto-merge for ${target.head.sha.slice(0, 7)}.`);
