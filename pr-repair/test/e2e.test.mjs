@@ -13,6 +13,7 @@ import { runPlan } from "../src/reconcile.mjs";
 import { runPublish, runValidate } from "../src/tasks.mjs";
 import { MARKER, readLedger } from "../src/ledger.mjs";
 import { seal } from "../src/digest.mjs";
+import { NO_CHANGE } from "../src/decide.mjs";
 import { REVIEW_CHECK, STATUS_CHECK } from "../src/signals.mjs";
 
 const NOW = () => new Date().toISOString();
@@ -656,4 +657,46 @@ test("a conflicting original reports what the repository's dependabot.yml says a
   const plan = await runPlan(w.ctx);
   assert.equal(plan.rows[0].state, "needs-human");
   assert.match(plan.rows[0].detail, /rebase-strategy: disabled/);
+});
+
+// noahjenkins.com-v2 #341: the model returned no files. The attempt is spent
+// and the next one is told which failing paths it may not edit. needs-human
+// waits until repairPerPr (2 here, 3 where a repository sets it) is used.
+test("an empty repair proposal spends the attempt and feeds the outside paths to the next one", async (t) => {
+  const w = world((p) => ({ ...p, runtimes: [], validation: { ...p.validation, image: NODE_OLD } }));
+  t.after(() => rmSync(w.checkout.dir, { recursive: true, force: true }));
+  const app = { gh: w.gh, repo: w.gh.repo, policy: w.policy, log: () => {}, appId: w.gh.appId, botId: w.gh.botId, botLogin: w.gh.botLogin };
+  assert.deepEqual((await runPlan(w.ctx)).tasks, []);
+  const publishEmpty = async (task) => {
+    const out = mkdtempSync(join(tmpdir(), "pr-repair-empty-"));
+    t.after(() => rmSync(out, { recursive: true, force: true }));
+    writeFileSync(join(out, "proposal.json"), JSON.stringify(seal({ task, transport: "openai-compatible", model: "openai/gpt-6-luna", result: { files: [] } })));
+    const v = await runValidate(app, task, { candidateRoot: w.checkout.dir, proposalDir: out, outDir: join(out, "validated"), validation: () => { throw new Error("an empty proposal is not executed"); } });
+    assert.deepEqual(v.reasons, [NO_CHANGE]);
+    const published = await runPublish(app, task, { proposalDir: out, validatedDir: join(out, "validated") });
+    assert.equal(published.published, false);
+    return ledgerOf(w.gh).entries.find((e) => e.nonce === task.nonce);
+  };
+  const firstTask = (await runPlan({ ...w.ctx, now: NOW() })).tasks[0];
+  assert.equal(firstTask.kind, "repair");
+  const first = await publishEmpty(firstTask);
+  assert.equal(first.status, "failed");
+  assert.ok(first.feedback.reasons.includes(NO_CHANGE));
+  assert.deepEqual(first.feedback.outsideEditable, ["src/a.test.ts"]);
+  assert.match(first.feedback.note, /outside the editable list: src\/a\.test\.ts/);
+
+  const secondPlan = await runPlan({ ...w.ctx, now: NOW() });
+  assert.equal(secondPlan.rows[0].state, "repairing");
+  assert.match(secondPlan.rows[0].detail, /previous proposal changed nothing/);
+  assert.match(secondPlan.rows[0].detail, /src\/a\.test\.ts/);
+  const secondTask = secondPlan.tasks[0];
+  assert.equal(secondTask.kind, "repair");
+  assert.ok(secondTask.feedback.some((f) => f.reasons?.includes(NO_CHANGE) && f.outsideEditable?.includes("src/a.test.ts")));
+  await publishEmpty(secondTask);
+
+  const done = await runPlan({ ...w.ctx, now: NOW() });
+  assert.deepEqual(done.tasks, []);
+  assert.equal(done.rows[0].state, "needs-human");
+  assert.match(done.rows[0].detail, /attempts are used \(2\/2\)/);
+  assert.equal(ledgerOf(w.gh).entries.filter((e) => e.kind === "repair").length, 2);
 });

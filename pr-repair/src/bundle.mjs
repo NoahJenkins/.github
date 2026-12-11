@@ -69,6 +69,7 @@ export function promptFor(kind, task) {
       "Runtime version fields are synchronized by trusted code; do not edit them. Docker FROM lines are immutable.",
       'Return only JSON, without Markdown fences: {"files":[{"path":"relative/path","content":"complete UTF-8 file content"}]} with paths relative to the repository root (drop the head/ prefix).',
       'If no safe change within the editable paths fixes it, return {"files":[]}.',
+      "If evidence/previous-attempts.json says a previous proposal changed nothing, do not return another empty proposal. When it lists failing paths outside the editable list, fix the cause in an editable path and do not edit those files.",
       SECURITY,
     ].join("\n");
   }

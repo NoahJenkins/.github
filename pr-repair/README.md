@@ -26,7 +26,15 @@ CI fails on a Dependabot PR (or review finds a blocker)
 ```
 
 Failed checks or blocking findings on the replacement re-enter repair within
-the same budget. An independent review stays current while the default branch
+the same budget. An empty proposal (`the repair proposal changes nothing`)
+spends that attempt and the next one is reserved, up to
+`repair.limits.repairPerPr` (Metriks sets 3). The next attempt is told that
+the previous proposal changed nothing and, when the failure names them, which
+paths fell outside the editable list, so the model can fix the cause in a
+path it may edit. `needs-human` waits until that budget is used. A transient
+evaluation or network failure (`fetch failed`, HTTP 429 or 5xx) spends no
+attempt: that head is retried on the next scheduled run, up to 3 times, and
+only then goes to `needs-human`. An independent review stays current while the default branch
 only changes files the replacement does not change and not the policy file;
 otherwise, or when that cannot be shown completely, it is redone. Every update
 pull request always shows one named state: on its `pr-repair` check run
@@ -52,7 +60,7 @@ goes to a maintainer (`@dependabot rebase`) instead.
 | `conflict` | A merge conflict; the update bot is asked to rebase once per head. |
 | `exhausted` | The bounded budget is used. A maintainer decides. |
 | `production-paused` | Production evidence is unhealthy or unreadable; queued merges are disabled. |
-| `needs-human` | Foreign commits, human or current-head threads, repeated interruptions, review findings only in files repair may not edit, a repair of this head that proposed no change, or a failure at a declared environment check. |
+| `needs-human` | Foreign commits, human or current-head threads, repeated interruptions, review findings only in files repair may not edit, repair attempts used up after a proposal that changed nothing, repeated transient evaluation failures, or a failure at a declared environment check. |
 | `waiting-merge-path` | Green original; the repository's existing workflow merges it. |
 | `queued-merge` | Native auto-merge is queued for the validated head. |
 | `resolved` | The replacement merged and the original closed. |

@@ -12,6 +12,30 @@ export const STATE_LABEL = "pr-repair";
 const DASHBOARD = "<!-- pr-repair-dashboard:v1 -->";
 const MAX_TASKS = 6;
 const UPDATED = "Last change: ";
+// A flaky GitHub read is retried on later scheduled runs. Three defers, then
+// a person. None of them spends a repair attempt.
+export const TRANSIENT_EVAL_LIMIT = 3;
+
+export function isTransientEvaluationError(e) {
+  const msg = String(e?.message ?? "");
+  const status = Number(e?.status);
+  if (status === 429 || status >= 500) return true;
+  if (e?.name === "AbortError" || e?.name === "TimeoutError") return true;
+  return /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|socket hang up|network timeout|UND_ERR_|-> (?:429|5\d\d)\b/i.test(msg);
+}
+
+const evalMarkPrefix = (number, head) => `${number}:${head}:eval-transient:`;
+
+function transientEvalCount(ledger, number, head) {
+  const prefix = evalMarkPrefix(number, head);
+  return Object.keys(ledger.marks ?? {}).filter((k) => k.startsWith(prefix)).length;
+}
+
+function clearTransientEvalMarks(ledger, number, head) {
+  const prefix = evalMarkPrefix(number, head);
+  const marks = Object.fromEntries(Object.entries(ledger.marks ?? {}).filter(([k]) => !k.startsWith(prefix)));
+  return Object.keys(marks).length === Object.keys(ledger.marks ?? {}).length ? ledger : { ...ledger, marks };
+}
 
 export async function findStateIssue(ctx) {
   const issues = await ctx.gh.paginate(`/repos/${ctx.repo}/issues?state=open&labels=${STATE_LABEL}&creator=${encodeURIComponent(ctx.botLogin)}`);
@@ -271,6 +295,9 @@ export async function runPlan(ctx) {
   }
 
   for (const listed of originals.sort((a, b) => a.number - b.number)) {
+    const headSha = listed.head?.sha ?? "";
+    const ledgerBefore = ledger;
+    const tasksBefore = tasks.length;
     try {
       const o = await gh.get(`/repos/${repo}/pulls/${listed.number}`);
       const oCommits = await gh.paginate(`/repos/${repo}/pulls/${o.number}/commits`, { max: 250 });
@@ -356,7 +383,9 @@ export async function runPlan(ctx) {
         }
         s.replacement = r;
         const key = (k) => `${o.number}:${target.head.sha}:${k}`;
-        s.emptyRepairOnHead = ledger.entries.some((e) => e.kind === "repair" && e.root === o.number && e.head === target.head.sha && e.status === "failed" && e.feedback?.reasons?.includes(NO_CHANGE));
+        const emptyRepairs = ledger.entries.filter((e) => e.kind === "repair" && e.root === o.number && e.head === target.head.sha && e.status === "failed" && e.feedback?.reasons?.includes(NO_CHANGE));
+        s.emptyRepairOnHead = emptyRepairs.length > 0;
+        s.emptyRepairOutside = [...new Set(emptyRepairs.flatMap((e) => e.feedback?.outsideEditable ?? []))];
         s.marks = { rebase: marked(ledger, key("rebase")), refresh: marked(ledger, key("refresh")), rerun: marked(ledger, key("rerun")), codex: marked(ledger, key("codex")) };
       }
       s.targetHead = target.head.sha;
@@ -382,6 +411,7 @@ export async function runPlan(ctx) {
         const markName = await act(ctx, d, { o, r, target, reviewSha: target.head.sha });
         if (markName) ledger = mark(ledger, `${o.number}:${target.head.sha}:${markName}`, ctx.now);
       }
+      ledger = clearTransientEvalMarks(ledger, listed.number, headSha);
       rows.push({ number: o.number, target: target.number, head: target.head.sha, state: d.state, detail: d.detail });
       // Every update gets its state on the pull request. Out of scope it is
       // informational (neutral), so it never blocks another workflow's merge.
@@ -391,8 +421,24 @@ export async function runPlan(ctx) {
       }
     } catch (e) {
       ctx.log(`#${listed.number}: evaluation failed: ${e.message}`);
-      rows.push({ number: listed.number, target: listed.number, head: listed.head.sha, state: "needs-human", detail: `evaluation failed: ${e.message}`.slice(0, 300) });
-      ctx.failed = true;
+      const detail = `evaluation failed: ${e.message}`;
+      // A dropped read must not be recorded as a decision, and must not keep
+      // a reservation this iteration made before the read failed.
+      if (isTransientEvaluationError(e) && headSha) {
+        tasks.length = tasksBefore;
+        ledger = ledgerBefore;
+        const prior = transientEvalCount(ledger, listed.number, headSha);
+        if (prior >= TRANSIENT_EVAL_LIMIT) {
+          rows.push({ number: listed.number, target: listed.number, head: headSha, state: "needs-human", detail: `${detail} (${prior} transient failures; a maintainer decides)`.slice(0, 300) });
+          ctx.failed = true;
+        } else {
+          ledger = mark(ledger, `${evalMarkPrefix(listed.number, headSha)}${prior + 1}`, ctx.now);
+          rows.push({ number: listed.number, target: listed.number, head: headSha, state: "waiting-ci", detail: `${detail}; retrying on the next run without using an attempt (${prior + 1}/${TRANSIENT_EVAL_LIMIT})`.slice(0, 300) });
+        }
+      } else {
+        rows.push({ number: listed.number, target: listed.number, head: headSha, state: "needs-human", detail: detail.slice(0, 300) });
+        ctx.failed = true;
+      }
     }
   }
 
