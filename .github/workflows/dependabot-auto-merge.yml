@@ -5,8 +5,19 @@ name: dependabot auto-merge
 # that ecosystem as `github_actions`. A semver-major anywhere else is labelled
 # `dependency-major` and left for a person. The required `test` check makes
 # GitHub wait for green. No PR code is checked out or run.
+#
+# pull_request, not pull_request_target. GitHub's default policy for public
+# repositories blocks pull_request_target unless an Actions policy allows it.
+# pull_request is the safer event: this file does not check out or run pull
+# request code, and it does not read secrets. Dependabot's GITHUB_TOKEN stays
+# read-only unless the job permissions below raise it. The job runs for a
+# non-draft pull request into main whose author is dependabot[bot] and whose
+# head repository is this one. A maintainer push onto that branch still runs
+# the job: the commit-author check then refuses to arm, and an already armed
+# auto-merge is revoked. github.actor is not a job condition, because that
+# would skip revocation. Fork pull requests never run the job.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, synchronize]
 
 permissions: {}
@@ -17,16 +28,46 @@ concurrency:
 
 jobs:
   auto-merge:
-    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.event.pull_request.base.ref == 'main'
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write
       pull-requests: write
     steps:
+      - name: Check commit authors
+        id: authors
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          # Every commit must come from Dependabot. A maintainer push onto the
+          # branch needs a person instead of riding the dependency merge.
+          mapfile -t commit_authors < <(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/commits" --jq '.[] | .author.login // "unknown"')
+          if [ "${#commit_authors[@]}" -eq 0 ]; then
+            echo "eligible=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          for author in "${commit_authors[@]}"; do
+            if [ "$author" != "dependabot[bot]" ]; then
+              echo "Skipping auto-merge because a commit is authored by ${author}"
+              echo "eligible=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "eligible=true" >> "$GITHUB_OUTPUT"
+
       - id: meta
+        if: steps.authors.outputs.eligible == 'true'
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+
       - name: Arm auto-merge, or label a major
+        if: steps.authors.outputs.eligible == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -44,3 +85,17 @@ jobs:
             exit 0
           fi
           gh pr merge "$PR_URL" --auto --squash
+
+      # Auto-merge armed on an earlier push stays armed unless it is revoked
+      # when a later push adds a commit Dependabot did not author.
+      - name: Disable auto-merge
+        if: always() && steps.authors.outcome == 'success' && steps.authors.outputs.eligible != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          set -euo pipefail
+          armed="$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest != null')"
+          if [ "$armed" = "true" ]; then
+            gh pr merge "$PR_URL" --disable-auto
+          fi
