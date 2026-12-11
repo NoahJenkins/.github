@@ -170,7 +170,10 @@ test("a behind original is evaluated, not re-requested every run", () => {
 test("a green original follows the repository's existing merge path unless policy grants it", () => {
   const p = policy((r) => ({ ...r, merge: { ...r.merge, originals: false } }));
   assert.equal(decide(snap({ policy: p, limits: p.repair.limits })).state, "waiting-merge-path");
-  assert.equal(decide(snap()).action, "merge");
+  // Codex off: a granted original still merges. Production still pauses that merge.
+  const off = policy((r) => ({ ...r, review: { ...r.review, requireCodex: false } }));
+  assert.equal(decide(snap({ policy: off, limits: off.repair.limits })).action, "merge");
+  assert.equal(decide(snap({ policy: off, limits: off.repair.limits, productionHealthy: false })).state, "production-paused");
   assert.equal(decide(snap({ productionHealthy: false })).state, "production-paused");
 });
 
@@ -192,7 +195,12 @@ test("merge.originals and review.originals of major follow semver kind", () => {
   const failed = { ...major, review: { verdict: "fail", head: H("1"), base: H("b") } };
   assert.equal(decide(snap({ ...base, original: failed })).action, "review");
   const passed = { ...major, review: { verdict: "pass", head: H("1"), base: H("b") } };
-  const merged = decide(snap({ ...base, original: passed }));
+  // requireCodex is on: the passing review does not merge until Codex passes on this head.
+  const awaiting = decide(snap({ ...base, original: passed }));
+  assert.notEqual(awaiting.state, "queued-merge");
+  assert.deepEqual([awaiting.state, awaiting.action], ["waiting-review", "request-codex"]);
+  const signed = { ...passed, codex: "pass" };
+  const merged = decide(snap({ ...base, original: signed }));
   assert.deepEqual([merged.state, merged.action], ["queued-merge", "merge"]);
   // true and false are unchanged. Any other string is rejected.
   assert.equal(policy((r) => ({ ...r, merge: { ...r.merge, originals: true } })).merge.originals, true);
@@ -211,6 +219,43 @@ test("examples/pr-repair.json merges npm majors for a small Next.js site", () =>
   assert.equal(p.merge.originals, "major");
   assert.equal(p.review.originals, false);
   assert.ok(p.validation.commands.includes("npm test"));
+});
+
+test("an original major with requireCodex waits for Codex on its head, and a failure is needs-human", () => {
+  const p = policy((r) => ({ ...r, merge: { ...r.merge, originals: "major" }, review: { ...r.review, originals: "major", requireCodex: true } }));
+  const base = { policy: p, limits: p.repair.limits };
+  const reviewed = {
+    ...snap().original,
+    eligibility: { eligible: true, kind: "major" },
+    review: { verdict: "pass", head: H("1"), base: H("b") },
+  };
+  const held = decide(snap({ ...base, original: reviewed }));
+  assert.notEqual(held.state, "queued-merge");
+  assert.deepEqual([held.state, held.action], ["waiting-review", "request-codex"]);
+  const waiting = decide(snap({ ...base, original: { ...reviewed, codex: "pending" }, marks: { codex: true } }));
+  assert.deepEqual([waiting.state, waiting.action], ["waiting-review", "none"]);
+  // A new head has no mark, so the request is made again. A pending verdict is what an older head's pass looks like.
+  const moved = { ...reviewed, pr: pr(167, H("3")), codex: "pending" };
+  assert.equal(decide(snap({ ...base, original: moved, targetHead: H("3") })).action, "request-codex");
+  const queued = decide(snap({ ...base, original: { ...reviewed, codex: "pass" } }));
+  assert.deepEqual([queued.state, queued.action], ["queued-merge", "merge"]);
+  const errored = decide(snap({ ...base, original: { ...reviewed, codex: "error" } }));
+  assert.deepEqual([errored.state, errored.action], ["needs-human", "none"]);
+  assert.match(errored.detail, /Codex review reported an error for this head/);
+  // Findings use the replacement bounds: uneditable files stop, an editable file repairs.
+  const outside = "docs/TODO.md";
+  const blocked = decide(snap({ ...base, original: { ...reviewed, codex: "findings", findingFiles: [outside] } }));
+  assert.deepEqual([blocked.state, blocked.action], ["needs-human", "none"]);
+  assert.match(blocked.detail, /docs\/TODO\.md/);
+  assert.equal(decide(snap({ ...base, original: { ...reviewed, codex: "findings", findingFiles: ["apps/api/src/x.ts"] } })).action, "repair");
+  assert.equal(decide(snap({ ...base, original: { ...reviewed, codex: "findings", findingFiles: null } })).action, "repair");
+  // requireCodex false still merges after the independent review.
+  const off = policy((r) => ({ ...r, merge: { ...r.merge, originals: "major" }, review: { ...r.review, originals: "major", requireCodex: false } }));
+  const plain = decide(snap({ policy: off, limits: off.repair.limits, original: reviewed }));
+  assert.deepEqual([plain.state, plain.action], ["queued-merge", "merge"]);
+  // A minor is not merged under "major", so Codex is not asked.
+  const minor = { ...snap().original, eligibility: { eligible: true, kind: "non-major" }, codex: "pending" };
+  assert.deepEqual([decide(snap({ ...base, original: minor })).state, decide(snap({ ...base, original: minor })).action], ["waiting-merge-path", "none"]);
 });
 
 test("a replacement needs a fresh independent review for its exact head and base", () => {

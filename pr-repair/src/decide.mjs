@@ -33,7 +33,7 @@ const out = (state, action = "none", detail = STATES[state], extra = {}) => ({ s
 
 // policy.merge.originals and policy.review.originals are true, false, or "major".
 // "major" applies only when the original's update is a semver major.
-function originalsApply(flag, original) {
+export function originalsApply(flag, original) {
   if (flag === true) return true;
   return flag === "major" && original.eligibility?.kind === "major";
 }
@@ -123,7 +123,8 @@ export function decide(s) {
     return out("needs-human", "none", `${label} stopped at ${where}, which checks the CI environment: ${reasons}. No repair is attempted; re-run the checks once the environment is fixed.`);
   }
 
-  const findings = r?.review?.verdict === "fail" || r?.codex === "findings";
+  const codex = (r ?? o).codex;
+  const findings = r?.review?.verdict === "fail" || codex === "findings";
   // A failure must reproduce on a fresh run before any paid repair: stale runs
   // and infrastructure timeouts (ark #180) cost a free re-run, not an attempt.
   if (ci.state === "failure" && !findings && !s.marks.rerun) {
@@ -133,9 +134,10 @@ export function decide(s) {
     const why = ci.state === "failure" ? `failed ${ci.failed.join(", ")}` : "blocking review findings";
     // Paid repair only where the model can act: Metriks #183 spent three
     // attempts on findings in docs the model may not edit.
-    if (ci.state !== "failure" && r.findingFiles?.length) {
+    const located = (r ?? o).findingFiles;
+    if (ci.state !== "failure" && located?.length) {
       const editable = (f) => matchesAny(f, policy.repair.editable) && !matchesAny(f, policy.repair.protected ?? []);
-      if (!r.findingFiles.some(editable)) return out("needs-human", "none", `${label} has review findings only in files repair may not edit (${r.findingFiles.join(", ")}); a maintainer resolves them.`);
+      if (!located.some(editable)) return out("needs-human", "none", `${label} has review findings only in files repair may not edit (${located.join(", ")}); a maintainer resolves them.`);
     }
     // An empty proposal spends the attempt. The next one is told what changed
     // nothing, including failing paths the model may not edit. needs-human
@@ -159,21 +161,31 @@ export function decide(s) {
     // original is not merged, until one passes or the review budget is used.
     if (originalsApply(policy.review.originals, o) && o.review?.verdict !== "pass") return reviewOrPause(s, label);
     if (!s.productionHealthy) return paused("production-paused", s.productionReason);
+    // Same Codex gate as a replacement: the exact head, then merge.
+    const unmet = codexGate(s, o.codex);
+    if (unmet) return unmet;
     if (o.pr.auto_merge?.enabled_by?.login === s.botLogin) return out("queued-merge");
     return out("queued-merge", "merge", `${label} passed required checks; queueing native auto-merge for ${target.head.sha.slice(0, 7)}.`);
   }
 
   if (!r.review || r.review.head !== target.head.sha || r.review.base !== s.baseSha) return reviewOrPause(s, label);
-  if (policy.review.requireCodex && r.codex !== "pass") {
-    if (r.codex === "error") return out("needs-human", "none", "Codex review reported an error for this head.");
-    if (s.marks.codex) return out("waiting-review", "none", "Waiting for Codex review of the current head.");
-    return out("waiting-review", "request-codex", "Requesting Codex review of the current head.");
-  }
+  const unmet = codexGate(s, r.codex);
+  if (unmet) return unmet;
   if (r.threads.obsolete) return out("waiting-review", "resolve-threads", `Resolving ${r.threads.obsolete} obsolete agent conversation(s) after fresh signoff.`);
   if (r.threads.blocking) return out("needs-human", "none", `${r.threads.blocking} unresolved human or current-head conversation(s) need a maintainer.`);
   if (!s.productionHealthy) return paused("production-paused", s.productionReason);
   if (r.pr.auto_merge && r.approved) return out("queued-merge");
   return out("queued-merge", "merge", `Independent review and required checks passed on ${target.head.sha.slice(0, 7)}; approving per policy and queueing native auto-merge.`);
+}
+
+// requireCodex holds a merge until Codex passes on the head already in the
+// snapshot. Findings are handled with the repair bounds above; an error stops.
+// A request is once per head (marks.codex); a new head arrives without the mark.
+function codexGate(s, codex) {
+  if (!s.policy.review.requireCodex || codex === "pass") return null;
+  if (codex === "error") return out("needs-human", "none", "Codex review reported an error for this head.");
+  if (s.marks.codex) return out("waiting-review", "none", "Waiting for Codex review of the current head.");
+  return out("waiting-review", "request-codex", "Requesting Codex review of the current head.");
 }
 
 function reviewOrPause(s, label) {
