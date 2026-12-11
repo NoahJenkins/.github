@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { matchesAny } from "../../review-gate/src/glob.mjs";
 import { POLICY_PATH } from "./policy.mjs";
-import { isDockerfile, requestedTargets, resolveImageVersions, runtimeMoves, syncRuntimeFields } from "./contract.mjs";
+import { isComposeFile, isDockerfile, requestedTargets, resolveImageVersions, runtimeMoves, syncRuntimeFields } from "./contract.mjs";
 import { SHA, sha256 } from "./digest.mjs";
 
 const enc = (p) => p.split("/").map(encodeURIComponent).join("/");
@@ -154,7 +154,7 @@ export async function soundRefreshes(gh, repo, { commits, head, baseSha, botLogi
   return new Set(app.map((c) => c.sha));
 }
 
-const needsText = (p) => isDockerfile(p) || /(^|\/)(package\.json|go\.mod)$/.test(p) || /^\.github\/workflows\/[^/]+\.ya?ml$/.test(p);
+const needsText = (p) => isDockerfile(p) || isComposeFile(p) || /(^|\/)(package\.json|go\.mod)$/.test(p) || /^\.github\/workflows\/[^/]+\.ya?ml$/.test(p);
 
 // The original update's request: its runtime image moves and concrete targets.
 export async function originalRequest(gh, repo, policy, baseSha, originalHead) {

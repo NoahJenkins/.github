@@ -30,7 +30,9 @@ export const ALWAYS_PROTECTED = [
   "scripts/safety/**",
 ];
 
-const ECOSYSTEMS = ["npm_and_yarn", "docker", "github_actions", "go_modules", "pip", "bundler", "cargo", "composer", "gradle", "maven", "nuget", "terraform"];
+// Branch ecosystems, the same names Dependabot puts in dependabot/<ecosystem>/…
+// Compose is docker_compose there. dependabot.yml spells it docker-compose.
+const ECOSYSTEMS = ["npm_and_yarn", "docker", "docker_compose", "github_actions", "go_modules", "pip", "bundler", "cargo", "composer", "gradle", "maven", "nuget", "terraform"];
 const TRANSPORTS = ["openai-compatible"];
 const MODEL_ID = /^[\w./:-]{1,120}$/;
 const PRODUCTION_KINDS = ["none", "deployments", "workflow-run"];

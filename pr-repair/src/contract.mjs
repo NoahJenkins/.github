@@ -9,6 +9,15 @@ const FROM = /^(\s*FROM\s+(?:--platform=\S+\s+)?)([a-z0-9._/-]+):([\w.-]+)@sha25
 
 export const isDockerfile = (p) => /(^|\/)(Dockerfile(\.[\w.-]+)?|[\w.-]+\.Dockerfile)$/.test(p);
 
+// Dependabot's docker_compose fetcher: compose*.y*ml and docker-compose*.y*ml,
+// including compose.calendar.yaml and docker-compose.override.yml. The basename
+// has to start with compose or docker-compose, so composer.yml does not match.
+export const isComposeFile = (p) => /(^|\/)(?:docker-compose|compose)(?:[.-][\w.-]*)?\.ya?ml$/i.test(p);
+
+// image: <repo>:<tag> or image: <repo>:<tag>@sha256:<digest>, optional quotes.
+// A digest-only local pin (image: sha256:<64 hex>) is not a registry tag.
+const COMPOSE_IMAGE = /^(\s*image:\s+)(["']?)([a-z0-9._/-]+):([\w.-]+)(?:@sha256:([0-9a-f]{64}))?\2\s*(?:#.*)?$/i;
+
 export function dockerFroms(text) {
   const out = [];
   for (const [i, line] of String(text).split("\n").entries()) {
@@ -16,6 +25,27 @@ export function dockerFroms(text) {
     if (m) out.push({ line: i, image: m[2], tag: m[3], digest: m[4], stage: (m[5] || "").trim(), ref: `${m[2]}:${m[3]}@sha256:${m[4]}`, text: line });
   }
   return out;
+}
+
+export function composeImages(text) {
+  const out = [];
+  for (const [i, line] of String(text).split("\n").entries()) {
+    const m = line.match(COMPOSE_IMAGE);
+    if (!m) continue;
+    const image = m[3];
+    const tag = m[4];
+    const digest = m[5] || null;
+    if (!digest && image.toLowerCase() === "sha256" && /^[0-9a-f]{64}$/i.test(tag)) continue;
+    const ref = digest ? `${image}:${tag}@sha256:${digest}` : `${image}:${tag}`;
+    out.push({ line: i, image, tag, digest, stage: "", ref, text: line });
+  }
+  return out;
+}
+
+export function imagePins(path, text) {
+  if (isDockerfile(path)) return dockerFroms(text);
+  if (isComposeFile(path)) return composeImages(text);
+  return null;
 }
 
 function versionOf(runtime, tag) {
@@ -33,10 +63,11 @@ export function runtimeMoves(policy, changes) {
   for (const runtime of policy.runtimes) {
     const pairs = new Map();
     for (const c of changes) {
-      if (!isDockerfile(c.path) || typeof c.before !== "string" || typeof c.after !== "string") continue;
-      const before = dockerFroms(c.before).filter((f) => f.image === runtime.image);
-      const after = dockerFroms(c.after).filter((f) => f.image === runtime.image);
-      if (before.length !== after.length) throw new Error(`${c.path}: ${runtime.image} FROM lines were added or removed`);
+      if ((!isDockerfile(c.path) && !isComposeFile(c.path)) || typeof c.before !== "string" || typeof c.after !== "string") continue;
+      const before = imagePins(c.path, c.before).filter((f) => f.image === runtime.image);
+      const after = imagePins(c.path, c.after).filter((f) => f.image === runtime.image);
+      const label = isDockerfile(c.path) ? "FROM lines" : "Compose image pins";
+      if (before.length !== after.length) throw new Error(`${c.path}: ${runtime.image} ${label} were added or removed`);
       before.forEach((b, i) => {
         const a = after[i];
         if (b.ref === a.ref) return;
@@ -49,10 +80,11 @@ export function runtimeMoves(policy, changes) {
     if (pairs.size > 1) throw new Error(`${runtime.image}: several distinct image moves in one update`);
     for (const [from, to] of pairs) {
       const parse = (ref) => {
-        const [, tag, digest] = ref.match(/^[^:]+:([^@]+)@sha256:([0-9a-f]{64})$/);
-        const v = versionOf(runtime, tag);
-        if (!v) throw new Error(`${runtime.image}:${tag} does not match versionPattern`);
-        return { ref, tag, digest, ...v };
+        const m = /^([a-z0-9._/-]+):([\w.-]+)(?:@sha256:([0-9a-f]{64}))?$/i.exec(ref);
+        if (!m) throw new Error(`${runtime.image}: unreadable image ref`);
+        const v = versionOf(runtime, m[2]);
+        if (!v) throw new Error(`${runtime.image}:${m[2]} does not match versionPattern`);
+        return { ref, tag: m[2], digest: m[3] ?? null, ...v };
       };
       moves.push({ runtime: runtime.name, image: runtime.image, from: parse(from), to: parse(to) });
     }
@@ -108,6 +140,7 @@ export async function resolveImageVersions(policy, moves, { fetcher = fetch } = 
   for (const move of moves) {
     const runtime = policy.runtimes.find((r) => r.name === move.runtime);
     if (!runtime.versionFromImageEnv) { out.push(move); continue; }
+    if (!move.from.digest || !move.to.digest) throw new Error(`${runtime.image}: versionFromImageEnv needs a digest-pinned image`);
     out.push({ ...move, from: await exactImageVersion(runtime, move.from, fetcher), to: await exactImageVersion(runtime, move.to, fetcher) });
   }
   return out;
@@ -139,7 +172,11 @@ function boundedOccurrences(text, needle) {
     const leftOk = !(versiony.test(needle[0]) && versiony.test(prev)) && !(prev === "." && /\d/.test(needle[0]));
     const rightOk =
       !(versiony.test(needle.at(-1)) && versiony.test(next)) && !(/\d/.test(needle.at(-1)) && next === "." && /\d/.test(after2));
-    if (leftOk && rightOk) hits.push(i);
+    // A tag-only image ref is not a prefix of image:tag@sha256:digest. Rewriting
+    // the tag and leaving the old digest would publish a pin that does not exist.
+    const tagOnlyRef = /^[a-z0-9._/-]+:[\w.-]+$/i.test(needle);
+    const continuesDigest = tagOnlyRef && text.startsWith("@sha256:", i + needle.length);
+    if (leftOk && rightOk && !continuesDigest) hits.push(i);
   }
   return hits;
 }
@@ -232,6 +269,9 @@ export function requestedTargets(changes) {
     } else if (isDockerfile(c.path)) {
       const before = new Set(dockerFroms(c.before ?? "").map((f) => f.ref));
       for (const f of dockerFroms(c.after)) if (!before.has(f.ref)) targets.push({ path: c.path, kind: "docker", key: f.stage || f.image, value: f.ref });
+    } else if (isComposeFile(c.path)) {
+      const before = new Set(composeImages(c.before ?? "").map((f) => f.ref));
+      for (const f of composeImages(c.after)) if (!before.has(f.ref)) targets.push({ path: c.path, kind: "compose", key: f.image, value: f.ref });
     } else if (/(^|\/)go\.mod$/.test(c.path)) {
       const before = new Set(goRequires(c.before ?? "").map((r) => `${r.module}@${r.version}`));
       for (const r of goRequires(c.after)) if (!before.has(`${r.module}@${r.version}`)) targets.push({ path: c.path, kind: "go", key: r.module, value: r.version });
@@ -268,6 +308,8 @@ export function droppedTargets(targets, files) {
       if (value !== t.value) lost.push(t);
     } else if (t.kind === "docker") {
       if (!dockerFroms(text).some((f) => f.ref === t.value)) lost.push(t);
+    } else if (t.kind === "compose") {
+      if (!composeImages(text).some((f) => f.ref === t.value)) lost.push(t);
     } else if (t.kind === "go") {
       if (!goRequires(text).some((r) => r.module === t.key && r.version === t.value)) lost.push(t);
     } else if (t.kind === "action") {

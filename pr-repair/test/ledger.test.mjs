@@ -122,6 +122,14 @@ test("missing model, credential, or budget pauses paid work", () => {
   for (const g of ["model", "budget", "endpoint", "credential"]) assert.ok(gaps.some((x) => x.includes(g)), g);
 });
 
+test("docker_compose is an eligibility ecosystem, all or non-major", () => {
+  const set = (kind) => parsePolicy({ ...rawPolicy(), eligibility: { updates: { docker_compose: kind } } });
+  assert.equal(set("all").eligibility.updates.docker_compose, "all");
+  assert.equal(set("non-major").eligibility.updates.docker_compose, "non-major");
+  assert.throws(() => set("majors"), /docker_compose must be all or non-major/);
+  assert.throws(() => parsePolicy({ ...rawPolicy(), eligibility: { updates: { "docker-compose": "all" } } }), /docker-compose is not a Dependabot ecosystem/);
+});
+
 test("policy rejects human authors, unknown keys, and credential-looking validation env", () => {
   assert.throws(() => parsePolicy({ ...rawPolicy(), eligibility: { authors: ["NoahJenkins"], updates: { npm_and_yarn: "all" } } }), /only bot accounts/);
   assert.throws(() => parsePolicy({ ...rawPolicy(), surprise: 1 }), /not a known key/);

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { admit, validateProposalShape } from "../src/admission.mjs";
 import { requestedTargets, runtimeMoves, syncRuntimeFields } from "../src/contract.mjs";
-import { BUN_OLD, NODE_NEW, NODE_OLD, dockerfile, policy, tree } from "./fixtures.mjs";
+import { BUN_NEW, BUN_OLD, NODE_NEW, NODE_OLD, dockerfile, policy, tree } from "./fixtures.mjs";
 
 // The #168 scenario: the update moved Node; trusted sync ran; the model may now
 // fix the corepack bootstrap in the Dockerfile but nothing else.
@@ -93,6 +93,24 @@ test("validator-generated lockfile is accepted only on its declared path", () =>
   const s = scenario();
   assert.equal(admit({ ...s, generated: new Map([["pnpm-lock.yaml", "lock"]]) }).ok, true);
   assert.equal(admit({ ...s, generated: new Map([["yarn.lock", "lock"]]) }).ok, false);
+});
+
+test("a model may edit a Compose file but not its image pins", () => {
+  const s = scenario();
+  const path = "services/x/compose.yaml";
+  const body = `services:\n  app:\n    image: ${BUN_OLD}\n    restart: "no"\n  cache:\n    image: redis:7.2-alpine\n`;
+  const p = policy((raw) => {
+    raw.repair.editable = [...raw.repair.editable, path];
+    return raw;
+  });
+  const head = new Map(s.head);
+  head.set(path, body);
+  const changed = admit({ ...s, policy: p, head, proposal: [{ path, content: body.replace(BUN_OLD, BUN_NEW) }] });
+  assert.equal(changed.ok, false);
+  assert.match(changed.reasons.join(), /image lines are immutable/);
+  const restart = admit({ ...s, policy: p, head, proposal: [{ path, content: body.replace('restart: "no"', 'restart: "always"') }] });
+  assert.equal(restart.ok, true, restart.reasons.join("; "));
+  assert.ok(restart.files.some((f) => f.content.includes("redis:7.2-alpine") && f.content.includes(BUN_OLD)));
 });
 
 test("malformed proposals are rejected before admission", () => {
