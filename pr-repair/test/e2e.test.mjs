@@ -700,3 +700,72 @@ test("an empty repair proposal spends the attempt and feeds the outside paths to
   assert.match(done.rows[0].detail, /attempts are used \(2\/2\)/);
   assert.equal(ledgerOf(w.gh).entries.filter((e) => e.kind === "repair").length, 2);
 });
+
+const labelOps = (gh) => gh.writes.filter((x) => {
+  const path = String(x.path);
+  if (path.endsWith("/labels") && x.body?.name === "needs-human") return true;
+  return /\/issues\/\d+\/labels/.test(path);
+});
+
+test("needs-human is added once on a blocked original and removed at queued-merge", async (t) => {
+  const w = world((p) => ({ ...p, merge: { ...p.merge, approve: "app" } }));
+  t.after(() => rmSync(w.checkout.dir, { recursive: true, force: true }));
+  const tree = new Map(w.gh.commits.get(w.main).tree).set("package.json", '{"dependencies":{"left-pad":"1.0.1"}}\n');
+  const head = w.gh.commit(tree, [w.main], "bump left-pad", "dependabot[bot]");
+  w.gh.refs.set("dependabot/npm_and_yarn/left-pad-1.0.1", head);
+  w.gh.pr(41, { title: "bump left-pad from 1.0.0 to 1.0.1", head: { ref: "dependabot/npm_and_yarn/left-pad-1.0.1", sha: head }, mergeable_state: "dirty" });
+  w.ci(head, "success");
+  // pip is not an ecosystem this policy lists.
+  const pipTree = new Map(w.gh.commits.get(w.main).tree).set("requirements.txt", "flask==3\n");
+  const pip = w.gh.commit(pipTree, [w.main], "bump flask", "dependabot[bot]");
+  w.gh.refs.set("dependabot/pip/flask-3.0.0", pip);
+  w.gh.pr(42, { title: "bump flask from 2.0.0 to 3.0.0", head: { ref: "dependabot/pip/flask-3.0.0", sha: pip } });
+
+  const first = await runPlan(w.ctx);
+  assert.equal(first.rows.find((x) => x.number === 41).state, "conflict");
+  assert.equal(first.rows.find((x) => x.number === 42).state, "unsupported-scope");
+  assert.deepEqual(w.gh.pulls.get(41).labels.map((l) => l.name), ["needs-human"]);
+  assert.deepEqual(w.gh.pulls.get(42).labels, [], "a pull request outside the policy is not labelled");
+  assert.deepEqual(w.gh.pulls.get(167).labels, [], "a pull request that is not blocked is not labelled");
+  assert.equal(labelOps(w.gh).filter((x) => x.body?.name === "needs-human").length, 1, "the label is created once");
+  assert.equal(labelOps(w.gh).filter((x) => String(x.path).includes("/issues/41/labels")).length, 1);
+  assert.equal(labelOps(w.gh).filter((x) => String(x.path).includes("/issues/42/")).length, 0);
+  assert.equal(w.gh.comments.filter((c) => c.issue === 41 || c.issue === 42).length, 0, "no comment and no mention");
+
+  const afterFirst = labelOps(w.gh).length;
+  await runPlan({ ...w.ctx, now: NOW() });
+  assert.equal(labelOps(w.gh).length, afterFirst, "a correct label makes no further label request");
+
+  w.gh.pulls.get(41).mergeable_state = "clean";
+  const queued = await runPlan({ ...w.ctx, now: NOW() });
+  assert.equal(queued.rows.find((x) => x.number === 41).state, "queued-merge", queued.rows.find((x) => x.number === 41).detail);
+  assert.deepEqual(w.gh.pulls.get(41).labels, []);
+  assert.equal(labelOps(w.gh).filter((x) => x.method === "DELETE" && String(x.path).includes("/issues/41/labels/needs-human")).length, 1);
+  assert.deepEqual(w.gh.pulls.get(42).labels, []);
+
+  const afterClear = labelOps(w.gh).length;
+  await runPlan({ ...w.ctx, now: NOW() });
+  assert.equal(labelOps(w.gh).length, afterClear, "a cleared label is not removed again");
+  assert.equal(w.gh.writes.filter((x) => String(x.path).includes("/issues/42/")).length, 0);
+});
+
+test("unsupported-scope is labelled only for an ecosystem the policy lists", async (t) => {
+  const w = world((p) => ({ ...p, eligibility: { ...p.eligibility, updates: { ...p.eligibility.updates, npm_and_yarn: "non-major" } } }));
+  t.after(() => rmSync(w.checkout.dir, { recursive: true, force: true }));
+  const majorTree = new Map(w.gh.commits.get(w.main).tree).set("package.json", '{"dependencies":{"next":"15.0.0"}}\n');
+  const major = w.gh.commit(majorTree, [w.main], "bump next", "dependabot[bot]");
+  w.gh.refs.set("dependabot/npm_and_yarn/next-15.0.0", major);
+  w.gh.pr(296, { title: "bump next from 14.2.5 to 15.0.0", head: { ref: "dependabot/npm_and_yarn/next-15.0.0", sha: major } });
+  const cargoTree = new Map(w.gh.commits.get(w.main).tree).set("Cargo.toml", '[dependencies]\nserde = "1.0.1"\n');
+  const cargo = w.gh.commit(cargoTree, [w.main], "bump serde", "dependabot[bot]");
+  w.gh.refs.set("dependabot/cargo/serde-1.0.1", cargo);
+  w.gh.pr(104, { title: "bump serde from 1.0.0 to 1.0.1", head: { ref: "dependabot/cargo/serde-1.0.1", sha: cargo } });
+
+  const p = await runPlan(w.ctx);
+  assert.equal(p.rows.find((x) => x.number === 296).state, "unsupported-scope");
+  assert.equal(p.rows.find((x) => x.number === 104).state, "unsupported-scope");
+  assert.deepEqual(w.gh.pulls.get(296).labels.map((l) => l.name), ["needs-human"]);
+  assert.deepEqual(w.gh.pulls.get(104).labels, []);
+  assert.equal(labelOps(w.gh).filter((x) => String(x.path).includes("/issues/104/")).length, 0, "an ecosystem outside the policy is never touched");
+  assert.equal(w.gh.comments.filter((c) => c.issue === 296 || c.issue === 104).length, 0);
+});
