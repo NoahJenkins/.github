@@ -538,6 +538,7 @@ test("an original refreshed by the App with a merge from main stays eligible", a
   w.gh.refs.set("dependabot/npm_and_yarn/x", refreshed);
   w.gh.pr(181, { title: "bump x from 1.0.0 to 1.0.1", head: { ref: "dependabot/npm_and_yarn/x", sha: refreshed } });
   w.ci(refreshed, "success");
+  codexOn(w.gh, 181, refreshed);
   const p = await runPlan(w.ctx);
   const row = p.rows.find((x) => x.number === 181);
   assert.equal(row.state, "queued-merge", row.detail);
@@ -737,6 +738,7 @@ test("needs-human is added once on a blocked original and removed at queued-merg
   assert.equal(labelOps(w.gh).length, afterFirst, "a correct label makes no further label request");
 
   w.gh.pulls.get(41).mergeable_state = "clean";
+  codexOn(w.gh, 41, head);
   const queued = await runPlan({ ...w.ctx, now: NOW() });
   assert.equal(queued.rows.find((x) => x.number === 41).state, "queued-merge", queued.rows.find((x) => x.number === 41).detail);
   assert.deepEqual(w.gh.pulls.get(41).labels, []);
@@ -783,7 +785,8 @@ function npmBump(w, number, from, to, name = "next") {
 }
 
 test("a green major with merge.originals major is queued and a green minor waits", async (t) => {
-  const w = world((p) => ({ ...p, merge: { ...p.merge, originals: "major", approve: "app" } }));
+  // requireCodex false: majors still queue, minors still wait.
+  const w = world((p) => ({ ...p, review: { ...p.review, requireCodex: false }, merge: { ...p.merge, originals: "major", approve: "app" } }));
   t.after(() => rmSync(w.checkout.dir, { recursive: true, force: true }));
   npmBump(w, 15, "14.2.5", "15.0.0");
   npmBump(w, 14, "14.2.5", "14.3.0");
@@ -827,4 +830,122 @@ test("review.originals major reserves exactly one review before merging a major"
   assert.equal(second.rows.find((x) => x.number === 15).state, "queued-merge", second.rows.find((x) => x.number === 15).detail);
   assert.equal(second.tasks.filter((x) => x.root === 15).length, 0, "the passing review is not repeated");
   assert.equal(ledgerOf(w.gh).entries.filter((e) => e.kind === "review" && e.root === 15).length, 1);
+});
+
+const CODEX_BOT = "chatgpt-codex-connector[bot]";
+// A connector summary bound to one commit. An older sha is not a pass for the current head.
+function codexOn(gh, number, sha, { findings = false, at = "2026-12-01T00:00:00.000Z" } = {}) {
+  gh.comments.push({
+    id: gh.id(),
+    issue: number,
+    user: { id: 4242, login: CODEX_BOT },
+    created_at: at,
+    updated_at: at,
+    body: `<!-- codex-pull-request-review-summary -->\n<!-- codex-review-state:v1 ${JSON.stringify({ code_review: { commit_sha: sha, has_unresolved_findings: findings, status: "completed" } })} -->\n`,
+  });
+}
+
+function codexRequests(gh, number) {
+  return gh.comments.filter((c) => c.issue === number && c.body?.includes("pr-repair-codex:"));
+}
+
+async function publishOriginalReview(t, w, task, head) {
+  const out = mkdtempSync(join(tmpdir(), "pr-repair-original-review-"));
+  t.after(() => rmSync(out, { recursive: true, force: true }));
+  const files = w.gh.compare(w.main, head).files.map((f) => f.filename);
+  writeFileSync(join(out, "proposal.json"), JSON.stringify(seal({
+    task,
+    transport: "openai-compatible",
+    model: "deepseek/deepseek-v4-flash",
+    result: { verdict: "approve", summary: "The major is the requested version and nothing else.", coveredFiles: files, findings: [] },
+  })));
+  const app = { gh: w.gh, repo: w.gh.repo, policy: w.policy, log: () => {}, appId: w.gh.appId, botId: w.gh.botId, botLogin: w.gh.botLogin };
+  assert.equal((await runPublish(app, task, { proposalDir: out, validatedDir: out })).review, "approve");
+}
+
+test("an original major with requireCodex does not queue until Codex passes on that head", async (t) => {
+  const w = world((p) => ({
+    ...p,
+    review: { ...p.review, originals: "major", requireCodex: true },
+    merge: { ...p.merge, originals: "major", approve: "app" },
+  }));
+  t.after(() => rmSync(w.checkout.dir, { recursive: true, force: true }));
+  const posted = [];
+  w.ctx.approverGh = { post: async (path, body) => { posted.push({ path, body }); return w.gh.post(path, body); } };
+  const head = npmBump(w, 15, "14.2.5", "15.0.0");
+  const first = await runPlan(w.ctx);
+  assert.equal(first.rows.find((x) => x.number === 15).state, "reviewing");
+  await publishOriginalReview(t, w, first.tasks.find((x) => x.root === 15), head);
+
+  const held = await runPlan({ ...w.ctx, now: NOW() });
+  const heldRow = held.rows.find((x) => x.number === 15);
+  assert.equal(heldRow.state, "waiting-review", heldRow.detail);
+  assert.notEqual(heldRow.state, "queued-merge");
+  assert.deepEqual(held.tasks, []);
+  assert.equal(posted.length, 1, "the approver token requests Codex when it is present");
+  assert.match(posted[0].body.body, new RegExp(`pr-repair-codex:${head}`));
+  assert.equal(w.gh.writes.filter((x) => x.method === "GRAPHQL" && x.path === "enablePullRequestAutoMerge").length, 0);
+
+  const again = await runPlan({ ...w.ctx, now: NOW() });
+  assert.equal(again.rows.find((x) => x.number === 15).state, "waiting-review");
+  assert.equal(codexRequests(w.gh, 15).length, 1, "one request per head");
+
+  codexOn(w.gh, 15, "a".repeat(40), { at: "2026-12-01T00:00:00.000Z" });
+  const stale = await runPlan({ ...w.ctx, now: NOW() });
+  assert.equal(stale.rows.find((x) => x.number === 15).state, "waiting-review", stale.rows.find((x) => x.number === 15).detail);
+  assert.equal(w.gh.writes.filter((x) => x.method === "GRAPHQL" && x.path === "enablePullRequestAutoMerge").length, 0);
+
+  codexOn(w.gh, 15, head, { at: "2026-12-02T00:00:00.000Z" });
+  const queued = await runPlan({ ...w.ctx, now: NOW() });
+  assert.equal(queued.rows.find((x) => x.number === 15).state, "queued-merge", queued.rows.find((x) => x.number === 15).detail);
+  assert.equal(w.gh.writes.filter((x) => x.method === "GRAPHQL" && x.path === "enablePullRequestAutoMerge").at(-1).body.id, "PR_15");
+
+  // A new head does not inherit the pass or the request. It is reviewed, then Codex is asked for that head.
+  const tree = new Map(w.gh.commits.get(head).tree);
+  tree.set("package.json", JSON.stringify({ dependencies: { next: "15.0.1" } }));
+  const next = w.gh.commit(tree, [head], "bump next", "dependabot[bot]");
+  w.gh.refs.set("dependabot/npm_and_yarn/next-15.0.0", next);
+  w.gh.pulls.get(15).head.sha = next;
+  w.gh.pulls.get(15).title = "bump next from 14.2.5 to 15.0.1";
+  w.ci(next, "success");
+  const reset = await runPlan({ ...w.ctx, now: NOW() });
+  assert.equal(reset.rows.find((x) => x.number === 15).state, "reviewing");
+  assert.notEqual(reset.rows.find((x) => x.number === 15).state, "queued-merge");
+  await publishOriginalReview(t, w, reset.tasks.find((x) => x.root === 15), next);
+  const reasked = await runPlan({ ...w.ctx, now: NOW() });
+  assert.equal(reasked.rows.find((x) => x.number === 15).state, "waiting-review", reasked.rows.find((x) => x.number === 15).detail);
+  const requests = codexRequests(w.gh, 15);
+  assert.equal(requests.length, 2);
+  assert.match(requests.at(-1).body, new RegExp(`pr-repair-codex:${next}`));
+  assert.equal(w.gh.writes.filter((x) => x.method === "GRAPHQL" && x.path === "enablePullRequestAutoMerge" && x.body?.head === next).length, 0);
+});
+
+test("a Codex error on an original major goes to needs-human", async (t) => {
+  const w = world((p) => ({
+    ...p,
+    review: { ...p.review, originals: "major", requireCodex: true },
+    merge: { ...p.merge, originals: "major", approve: "app" },
+  }));
+  t.after(() => rmSync(w.checkout.dir, { recursive: true, force: true }));
+  const head = npmBump(w, 16, "14.2.5", "15.1.0", "react");
+  const first = await runPlan(w.ctx);
+  await publishOriginalReview(t, w, first.tasks.find((x) => x.root === 16), head);
+  const asked = await runPlan({ ...w.ctx, now: NOW() });
+  assert.equal(asked.rows.find((x) => x.number === 16).state, "waiting-review");
+  assert.equal(codexRequests(w.gh, 16).length, 1, "no approver token: the App token requests Codex");
+  assert.equal(w.ctx.approverGh, null);
+
+  w.gh.comments.push({
+    id: w.gh.id(),
+    issue: 16,
+    user: { id: 4242, login: CODEX_BOT },
+    created_at: "2026-12-01T00:00:00.000Z",
+    updated_at: "2026-12-01T00:00:00.000Z",
+    body: "Codex Review: Something went wrong. Try again later",
+  });
+  const failed = await runPlan({ ...w.ctx, now: NOW() });
+  const row = failed.rows.find((x) => x.number === 16);
+  assert.equal(row.state, "needs-human", row.detail);
+  assert.match(row.detail, /Codex review reported an error/);
+  assert.equal(w.gh.writes.filter((x) => x.path === "enablePullRequestAutoMerge" && x.body?.id === "PR_16").length, 0);
 });

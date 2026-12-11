@@ -48,6 +48,16 @@ the `pr-repair status` issue, and in the run summary.
 does not review it. [`examples/pr-repair.json`](../examples/pr-repair.json) is
 that shape for a small Next.js site (npm, merge majors only).
 
+When `review.requireCodex` is true, an original this policy is about to merge
+is held at `waiting-review` until Codex passes on that exact head. The request
+is the one used for a replacement: the approver token when plan has one,
+otherwise the App token. A pass on an older head does not count, and a new
+head asks again. A Codex error goes to `needs-human`. Codex findings use the
+same bounds as a replacement: a repair when a finding is in a file the model
+may edit (or names no file), `needs-human` when every finding is in a file it
+may not edit, and the same attempt budget after that. With `requireCodex`
+false, the original merges as before.
+
 Where protection requires an up-to-date branch and pr-repair merges originals,
 a behind original is rebased by asking the update bot (with the approver token)
 or, without one, by the App updating the branch from the default branch once
@@ -68,7 +78,7 @@ goes to a maintainer (`@dependabot rebase`) instead.
 | `conflict` | A merge conflict; the update bot is asked to rebase once per head. |
 | `exhausted` | The bounded budget is used. A maintainer decides. |
 | `production-paused` | Production evidence is unhealthy or unreadable; queued merges are disabled. |
-| `needs-human` | Foreign commits, human or current-head threads, repeated interruptions, review findings only in files repair may not edit, repair attempts used up after a proposal that changed nothing, repeated transient evaluation failures, or a failure at a declared environment check. |
+| `needs-human` | Foreign commits, human or current-head threads, repeated interruptions, a Codex error, review findings only in files repair may not edit, repair attempts used up after a proposal that changed nothing, repeated transient evaluation failures, or a failure at a declared environment check. |
 | `waiting-merge-path` | Green original; the repository's existing workflow merges it. |
 | `queued-merge` | Native auto-merge is queued for the validated head. |
 | `resolved` | The replacement merged and the original closed. |
@@ -306,7 +316,7 @@ review, or merge.
 | `validation.image` | Digest-pinned image, or `runtime:<name>` to validate on the requested runtime. |
 | `validation.setup`, `lockfile`, `install`, `commands`, `dockerBuilds`, `env` | Trusted setup (image build), lockfile regeneration, install, checks (`--network=none`), image builds, plain env. |
 | `inference.*` | Transport (`openai-compatible`), model (one id or `{repair, review}`), endpoint, budget. `budget.maxAiCredits` is reserved and not enforced. |
-| `review.requireCodex`, `agentLogins`, `originals` | Codex signoff, agent logins whose obsolete threads may be resolved, and whether originals are reviewed: `true`, `false`, or `"major"` (a semver major only). A passing review is required before that original merges; a failing one reserves another review instead of merging. |
+| `review.requireCodex`, `agentLogins`, `originals` | Codex signoff for every pull request pr-repair merges, including a green original, on that exact head. Agent logins whose obsolete threads may be resolved. Whether originals are reviewed: `true`, `false`, or `"major"` (a semver major only). A passing review is required before that original merges; a failing one reserves another review instead of merging. Codex, when required, is still required after that review. |
 | `merge.originals` | `true`, `false`, or `"major"`. `"major"` merges a green original only when the update is a semver major; anything else stays on `waiting-merge-path`. |
 | `merge.approve` | `none`, `app`, or `approver-token` (the caller passes the approver token to plan only). |
 | `merge.production` | `none`, `deployments` (`environment`, `creatorId`), or `workflow-run` (`workflow`, `requiredJobs`, `requiredSteps`, `promotedRef`). |

@@ -1,6 +1,6 @@
 // plan mode: reconcile every eligible pull request, take the non-model steps,
 // reserve model and sync work durably, and publish an actionable status.
-import { BLOCKED, NO_CHANGE, conclusionFor, decide, STATES } from "./decide.mjs";
+import { BLOCKED, NO_CHANGE, conclusionFor, decide, originalsApply, STATES } from "./decide.mjs";
 import { digest } from "./digest.mjs";
 import { REPLACEMENT_PREFIX, dependabotRebases, ecosystemOf, originalEligibility, parseProvenance, replacementEligibility } from "./eligibility.mjs";
 import { encodeLedger, mark, marked, prune, readLedger, reserve, RESERVATION_TTL, transition, usage } from "./ledger.mjs";
@@ -428,6 +428,15 @@ export async function runPlan(ctx) {
           // A review of the original itself (review.originals) is the same check
           // the replacement path reads. No extra request: the checks are loaded.
           s.original.review = reviewResult(checks, { appId: ctx.appId, head: o.head.sha, ledger });
+          // Codex on an original pr-repair will merge, read the same way as a
+          // replacement: this head only. Approver token when the request is sent.
+          if (s.original.eligibility.eligible && originalsApply(policy.merge.originals, s.original) && policy.review.requireCodex) {
+            s.original.codex = await codexState(gh, repo, o.number, o.head.sha);
+            if (s.original.codex === "findings") {
+              const reviewComments = await gh.paginate(`/repos/${repo}/pulls/${o.number}/comments`);
+              s.original.findingFiles = findingFiles({ codex: s.original.codex, reviewComments, review: s.original.review, head: o.head.sha });
+            }
+          }
         }
         s.replacement = r;
         const key = (k) => `${o.number}:${target.head.sha}:${k}`;
