@@ -43,6 +43,14 @@ export function readLedger(comments, botId) {
 }
 
 const day = (iso) => iso.slice(0, 10);
+const MONTH_MS = 30 * 86400000;
+
+// Repair and review reservations newer than 30 days. Trusted syncs are not
+// model work, and an entry at exactly 30 days has aged out (same cutoff as prune).
+function modelWindow(ledger, now) {
+  const cutoff = Date.parse(now) - MONTH_MS;
+  return ledger.entries.filter((e) => MODEL_KINDS.includes(e.kind) && Date.parse(e.createdAt) > cutoff);
+}
 
 // Counts every attempt ever reserved for an original pull request, including
 // attempts the previous controller recorded (legacy) and failed ones.
@@ -54,6 +62,7 @@ export function usage(ledger, root, now) {
     review: mine.filter((e) => e.kind === "review").length,
     syncFor: (head) => mine.filter((e) => e.kind === "sync" && e.head === head).length,
     todayModel: ledger.entries.filter((e) => MODEL_KINDS.includes(e.kind) && day(e.createdAt) === day(now)).length,
+    monthModel: modelWindow(ledger, now).length,
     open: mine.filter((e) => e.status === "reserved" || e.status === "publishing"),
   };
 }
@@ -67,7 +76,16 @@ export function reserve(ledger, task, limits, now) {
   if (task.kind === "repair" && u.repair >= limits.repairPerPr) return { reason: `repair budget exhausted (${u.repair}/${limits.repairPerPr})`, exhausted: true };
   if (task.kind === "review" && u.review >= limits.reviewPerPr) return { reason: `review budget exhausted (${u.review}/${limits.reviewPerPr})`, exhausted: true };
   if (task.kind === "sync" && u.syncFor(task.head) >= limits.syncPerHead) return { reason: "runtime sync already attempted for this head", exhausted: true };
-  if (MODEL_KINDS.includes(task.kind) && u.todayModel >= limits.dailyModelTasks) return { reason: `daily model budget reached (${limits.dailyModelTasks})`, daily: true };
+  if (MODEL_KINDS.includes(task.kind)) {
+    const window = modelWindow(ledger, now);
+    const cap = limits.monthlyModelTasks ?? 60;
+    if (window.length >= cap) {
+      const oldest = window.reduce((a, e) => (e.createdAt < a ? e.createdAt : a), window[0].createdAt);
+      const resumes = new Date(Date.parse(oldest) + MONTH_MS).toISOString().slice(0, 10);
+      return { reason: `monthly model budget used; resumes ${resumes}`, exhausted: true };
+    }
+    if (u.todayModel >= limits.dailyModelTasks) return { reason: `daily model budget reached (${limits.dailyModelTasks})`, daily: true };
+  }
   const entry = { ...task, nonce: randomUUID(), createdAt: now, status: "reserved" };
   const next = { ...ledger, entries: [...ledger.entries, entry] };
   encodeLedger(next);
