@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { matchesAny } from "../../review-gate/src/glob.mjs";
 import { admit, validateProposalShape } from "./admission.mjs";
 import { loadBundle, promptFor, validateReview, writeBundle } from "./bundle.mjs";
-import { dockerFroms, isDockerfile, syncRuntimeFields } from "./contract.mjs";
+import { imagePins, isComposeFile, isDockerfile, syncRuntimeFields } from "./contract.mjs";
 import { NO_CHANGE } from "./decide.mjs";
 import { SHA, digest, sanitizeLog, seal, verifySeal } from "./digest.mjs";
 import { REPLACEMENT_PREFIX } from "./eligibility.mjs";
@@ -159,7 +159,10 @@ export function resolveImage(policy, moves, headFiles) {
   const move = moves.find((m) => m.runtime === name);
   if (move) return move.to.ref;
   const refs = new Set();
-  for (const [p, text] of headFiles) if (isDockerfile(p)) for (const f of dockerFroms(text)) if (f.image === runtime.image) refs.add(f.ref);
+  for (const [p, text] of headFiles) {
+    const pins = imagePins(p, text);
+    if (pins) for (const f of pins) if (f.image === runtime.image) refs.add(f.ref);
+  }
   if (refs.size !== 1) throw new Error(`cannot resolve one ${runtime.image} image for validation`);
   return [...refs][0];
 }
@@ -190,7 +193,7 @@ export async function runValidate(ctx, task, { candidateRoot, proposalDir, outDi
   const globs = req.moves.flatMap((m) => policy.runtimes.find((r) => r.name === m.runtime).fields.flatMap((f) => f.files));
   const generatedPaths = policy.validation.lockfile ? [policy.validation.lockfile.path] : [];
   const interesting = new Set([...proposal.map((f) => f.path), ...req.targets.map((t) => t.path), ...generatedPaths]);
-  const headFiles = walk(candidateRoot, (p) => interesting.has(p) || isDockerfile(p) || (globs.length && matchesAny(p, globs)));
+  const headFiles = walk(candidateRoot, (p) => interesting.has(p) || isDockerfile(p) || isComposeFile(p) || (globs.length && matchesAny(p, globs)));
   const fieldFiles = new Map([...headFiles].filter(([p]) => globs.length && matchesAny(p, globs)));
   const synced = syncRuntimeFields(policy, req.moves, fieldFiles).edits;
   const head = new Map([...interesting].map((p) => [p, headFiles.get(p) ?? null]));

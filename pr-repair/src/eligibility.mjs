@@ -8,12 +8,19 @@ export const PROVENANCE_RE = /<!-- pr-repair:(\{[^\n]*?\}) -->/;
 
 const BUMP_RE = /from `?v?([0-9][^\s`]*)`? to `?v?([0-9][^\s`]*)`?/gi;
 
+// Dependabot's branch prefix is the package manager, not the dependabot.yml
+// spelling. Compose updates are dependabot/docker_compose/… (homelab #362:
+// dependabot/docker_compose/services/dns-pi/adguard/adguard/adguardhome-v1.0.0).
+// The pull request label and package-manager are docker_compose. A hyphenated
+// docker-compose segment is not a prefix Dependabot uses.
 export function ecosystemOf(branch) {
   const m = /^dependabot\/([a-z_]+)\//.exec(branch || "");
   return m ? m[1] : null;
 }
 
-// Branch segments Dependabot uses for package-ecosystem values that differ.
+// dependabot.yml package-ecosystem values whose branch segment differs.
+// docker-compose in the config is docker_compose on the branch; the hyphen
+// fold below would also get there, and the explicit entry keeps it obvious.
 const BRANCH_ECOSYSTEM = { npm: "npm_and_yarn", gomod: "go_modules", gitsubmodule: "submodules", mix: "hex", "docker-compose": "docker_compose" };
 
 // Whether Dependabot rebases a conflicting update on its own: false when every

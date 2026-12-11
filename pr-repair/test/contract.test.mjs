@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { contractViolations, droppedTargets, requestedTargets, runtimeMoves, syncRuntimeFields } from "../src/contract.mjs";
+import { contractViolations, droppedTargets, isComposeFile, requestedTargets, runtimeMoves, syncRuntimeFields } from "../src/contract.mjs";
 import { contractAtRest } from "../src/selftest.mjs";
 import { BUN_NEW, BUN_OLD, NODE_NEW, NODE_OLD, dockerfile, policy, tree } from "./fixtures.mjs";
 
@@ -173,4 +173,86 @@ test("versionFromImageEnv fails closed on tampered content, a missing variable, 
   await assert.rejects(resolveImageVersions(p, move(missing, ["NODE_VERSION=24.19.0"], 25, ["OTHER=1"]), { fetcher: missing.fetcher }), /no usable NODE_VERSION/);
   const wrong = fakeRegistry();
   await assert.rejects(resolveImageVersions(p, move(wrong, ["NODE_VERSION=24.19.0"], 25, ["NODE_VERSION=26.0.0"]), { fetcher: wrong.fetcher }), /disagrees with the tag's major/);
+});
+
+const REDIS = "redis:7.2-alpine@sha256:" + "c".repeat(64);
+const LOCAL = "sha256:" + "e".repeat(64);
+
+function composeDoc(app, { cache = REDIS, local = LOCAL } = {}) {
+  return ["services:", "  app:", `    image: ${app}`, "  cache:", `    image: ${cache}`, "  local:", `    image: ${local}`, ""].join("\n");
+}
+
+function composePolicy(files) {
+  return policy((raw) => {
+    raw.runtimes[0].fields = [{ files, template: "{imageRef}" }];
+    return raw;
+  });
+}
+
+test("compose filenames match Dependabot's docker_compose files", () => {
+  for (const p of ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml", "services/x/compose.calendar.yaml", "services/x/docker-compose.override.yml", "services/x/compose-prod.yml"]) {
+    assert.equal(isComposeFile(p), true, p);
+  }
+  for (const p of ["composer.yml", "services/x/recomposed.yaml", "services/x/Dockerfile", "services/x/compose.yaml.bak", "services/x/not-compose.yaml"]) {
+    assert.equal(isComposeFile(p), false, p);
+  }
+});
+
+test("a digest-pinned compose image is synced like FROM {imageRef}", () => {
+  const path = "services/optiplex-7040/coder/compose.yaml";
+  const before = composeDoc(BUN_OLD);
+  const after = composeDoc(BUN_NEW);
+  const p = composePolicy([path]);
+  const moves = runtimeMoves(p, [{ path, before, after }]);
+  assert.equal(moves.length, 1);
+  assert.equal(moves[0].from.ref, BUN_OLD);
+  assert.equal(moves[0].to.ref, BUN_NEW);
+  assert.equal(moves[0].from.digest, "a".repeat(64));
+  const targets = requestedTargets([{ path, before, after }]);
+  assert.deepEqual(targets.map((t) => `${t.kind}:${t.key}=${t.value}`), [`compose:oven/bun=${BUN_NEW}`]);
+  assert.equal(droppedTargets(targets, new Map([[path, before]])).length, 1);
+  assert.equal(droppedTargets(targets, new Map([[path, after]])).length, 0);
+  const { edits } = syncRuntimeFields(p, moves, new Map([[path, before]]));
+  assert.equal(edits.get(path), after);
+});
+
+test("a compose image pin without a digest is synced the same way", () => {
+  const path = "services/dns-pi/adguard/docker-compose.yml";
+  const oldRef = "oven/bun:1.4.0-slim";
+  const newRef = "oven/bun:1.4.4-slim";
+  const before = composeDoc(oldRef, { cache: "redis:7.2-alpine", local: `oven/bun:1.4.0-slim@sha256:${"e".repeat(64)}` });
+  const after = composeDoc(newRef, { cache: "redis:7.2-alpine", local: `oven/bun:1.4.0-slim@sha256:${"e".repeat(64)}` });
+  const p = composePolicy([path]);
+  const moves = runtimeMoves(p, [{ path, before, after }]);
+  assert.equal(moves.length, 1);
+  assert.equal(moves[0].from.digest, null);
+  assert.equal(moves[0].to.ref, newRef);
+  const { edits } = syncRuntimeFields(p, moves, new Map([[path, before]]));
+  assert.equal(edits.get(path), after, "the tag-only pin moves and the digest pin of the same image is not shortened");
+});
+
+test("a different image in the same compose file is untouched", () => {
+  const path = "services/x/compose.yaml";
+  const before = composeDoc(BUN_OLD);
+  const after = composeDoc(BUN_NEW);
+  const p = composePolicy([path]);
+  const moves = runtimeMoves(p, [{ path, before, after }]);
+  const out = syncRuntimeFields(p, moves, new Map([[path, before]])).edits.get(path);
+  for (const line of before.split("\n")) {
+    if (line.includes("redis:") || line.includes("image: sha256:")) assert.ok(out.split("\n").includes(line), line);
+  }
+  assert.ok(out.includes(`image: ${BUN_NEW}`));
+  assert.equal(out.includes(BUN_OLD), false);
+  const ignored = "services/x/composer.yml";
+  assert.equal(runtimeMoves(p, [{ path: ignored, before, after }]).length, 0);
+});
+
+test("quoted compose image pins are recognised", () => {
+  const path = "compose.yaml";
+  const before = `services:\n  app:\n    image: "${BUN_OLD}"\n  cache:\n    image: '${REDIS}'\n`;
+  const after = `services:\n  app:\n    image: "${BUN_NEW}"\n  cache:\n    image: '${REDIS}'\n`;
+  const p = composePolicy([path]);
+  const moves = runtimeMoves(p, [{ path, before, after }]);
+  assert.equal(moves[0].to.ref, BUN_NEW);
+  assert.equal(syncRuntimeFields(p, moves, new Map([[path, before]])).edits.get(path), after);
 });

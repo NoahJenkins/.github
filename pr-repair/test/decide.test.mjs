@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { conclusionFor, decide } from "../src/decide.mjs";
-import { dependabotRebases, originalEligibility, replacementEligibility, updateKind } from "../src/eligibility.mjs";
+import { dependabotRebases, ecosystemOf, originalEligibility, replacementEligibility, updateKind } from "../src/eligibility.mjs";
 import { parsePolicy } from "../src/policy.mjs";
 import { policy } from "./fixtures.mjs";
 
@@ -145,6 +145,12 @@ test("dependabotRebases reads rebase-strategy for the update's ecosystem", () =>
   assert.equal(dependabotRebases(config, "dependabot/docker/node-26"), null);
   assert.equal(dependabotRebases(null, "dependabot/npm_and_yarn/x-1"), null);
   assert.equal(dependabotRebases(config, "renovate/x"), null);
+  // homelab: package-ecosystem docker-compose, branch dependabot/docker_compose/…
+  const compose = "version: 2\nupdates:\n  - package-ecosystem: docker-compose\n    directories:\n      - /services/dns-pi/adguard\n    rebase-strategy: disabled\n";
+  const branch = "dependabot/docker_compose/services/dns-pi/adguard/adguard/adguardhome-v1.0.0";
+  assert.equal(ecosystemOf(branch), "docker_compose");
+  assert.equal(dependabotRebases(compose, branch), false);
+  assert.equal(dependabotRebases(compose, "dependabot/docker/services/x/node-26"), null);
 });
 
 test("a behind original is evaluated, not re-requested every run", () => {
@@ -261,6 +267,17 @@ test("update kind and eligibility read Dependabot's own text", () => {
   assert.match(originalEligibility(p, { ...base, user: { login: "NoahJenkins", type: "User" }, title: "x" }, commits, "o/r").reason, /eligible bot/);
   const docker = { ...base, head: { ref: "dependabot/docker/apps/api/x", repo: { full_name: "o/r" } }, title: "bump node from 24-bookworm-slim to 25-bookworm-slim" };
   assert.equal(originalEligibility(p, docker, commits, "o/r").eligible, true, "Docker majors are eligible where policy says all");
+  const composePr = { ...base, head: { ref: "dependabot/docker_compose/services/optiplex-7040/coder/postgres-18.1", repo: { full_name: "o/r" } }, title: "Bump postgres from 17.11-bookworm to 18.1-bookworm" };
+  assert.match(originalEligibility(p, composePr, commits, "o/r").reason, /docker_compose/);
+  const allow = policy((r) => ({ ...r, eligibility: { updates: { docker_compose: "all" } } }));
+  const major = originalEligibility(allow, composePr, commits, "o/r");
+  assert.equal(major.eligible, true, "Compose majors are eligible where policy says all");
+  assert.equal(major.ecosystem, "docker_compose");
+  assert.equal(major.kind, "major");
+  const hold = policy((r) => ({ ...r, eligibility: { updates: { docker_compose: "non-major" } } }));
+  assert.match(originalEligibility(hold, composePr, commits, "o/r").reason, /major docker_compose/);
+  const patch = { ...composePr, title: "Bump postgres from 17.11-bookworm to 17.12-bookworm" };
+  assert.equal(originalEligibility(hold, patch, commits, "o/r").eligible, true);
 });
 
 test("a replacement is eligible only on the App's branch with App or bot commits", () => {

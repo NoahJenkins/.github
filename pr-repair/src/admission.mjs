@@ -2,7 +2,7 @@
 // model output only as data and fails closed on anything it cannot prove.
 import { matchesAny } from "../../review-gate/src/glob.mjs";
 import { assertPath, assertText } from "./digest.mjs";
-import { contractViolations, dockerFroms, droppedTargets, isDockerfile } from "./contract.mjs";
+import { contractViolations, dockerFroms, droppedTargets, isComposeFile, isDockerfile } from "./contract.mjs";
 
 const DEP_GROUPS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
 const VERSION = /^(?:[~^]|>=?|<=?|=)?v?\d+(?:\.\d+){0,2}(?:-[0-9A-Za-z.-]+)?(?:\s*(?:\|\||<|<=|>=?)\s*v?\d+(?:\.\d+){0,2}(?:-[0-9A-Za-z.-]+)?)*$|^(?:\d+|\*)\.x$|^workspace:[*^~]?$|^catalog:[\w-]*$/;
@@ -73,6 +73,10 @@ export function admit({ policy, head, synced = new Map(), proposal = [], generat
       const now = dockerFroms(f.content).map((x) => x.text.trim());
       const anyFrom = f.content.split("\n").filter((l) => /^\s*FROM\s/i.test(l)).length;
       if (was.join("\n") !== now.join("\n") || anyFrom !== now.length) { reasons.push(`${p}: FROM lines are immutable image identities`); continue; }
+    }
+    if (isComposeFile(p)) {
+      const imageLine = (text) => String(text).split("\n").filter((l) => /^\s*image:\s+\S/.test(l)).map((l) => l.trim());
+      if (imageLine(before ?? "").join("\n") !== imageLine(f.content).join("\n")) { reasons.push(`${p}: image lines are immutable image identities`); continue; }
     }
     final.set(p, f.content);
   }
