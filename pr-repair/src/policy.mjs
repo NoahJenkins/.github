@@ -95,10 +95,11 @@ export function parsePolicy(raw) {
   const rp = raw.repair ?? {};
   if (isObj(rp)) only(rp, ["editable", "protected", "context", "maxFiles", "maxBytes", "limits"], "repair", e);
   if (!strings(rp.editable ?? [])) e.push("repair.editable must be path globs");
-  const limits = { repairPerPr: 2, reviewPerPr: 4, syncPerHead: 1, dailyModelTasks: 6, ...(rp.limits ?? {}) };
+  const limitMax = { repairPerPr: 50, reviewPerPr: 50, syncPerHead: 50, dailyModelTasks: 50, monthlyModelTasks: 500 };
+  const limits = { repairPerPr: 2, reviewPerPr: 4, syncPerHead: 1, dailyModelTasks: 6, monthlyModelTasks: 60, ...(rp.limits ?? {}) };
   for (const [k, v] of Object.entries(limits)) {
-    if (!["repairPerPr", "reviewPerPr", "syncPerHead", "dailyModelTasks"].includes(k)) e.push(`repair.limits.${k} is not a known limit`);
-    else if (!posInt(v, 50)) e.push(`repair.limits.${k} must be an integer from 1 to 50`);
+    if (!(k in limitMax)) e.push(`repair.limits.${k} is not a known limit`);
+    else if (!posInt(v, limitMax[k])) e.push(`repair.limits.${k} must be an integer from 1 to ${limitMax[k]}`);
   }
 
   const runtimes = raw.runtimes ?? [];
@@ -160,7 +161,10 @@ export function parsePolicy(raw) {
     if (!isObj(b) || !isObj(b.maxCalls) || !posInt(b.maxCalls.repair, 64) || !posInt(b.maxCalls.review, 64) || !posInt(b.maxOutputTokens, 200000)) {
       e.push("inference.budget needs maxCalls.repair, maxCalls.review, and maxOutputTokens");
     }
-    if (b?.maxAiCredits !== undefined && !posInt(b.maxAiCredits, 1000)) e.push("inference.budget.maxAiCredits must be a positive integer");
+    // Reserved, not enforced. Spend is capped by maxCalls, maxOutputTokens, and
+    // repair.limits (the daily cap and monthlyModelTasks). Kept so a policy that
+    // already names it still parses; a non-integer is still rejected.
+    if (b?.maxAiCredits !== undefined && !posInt(b.maxAiCredits, 1000)) e.push("inference.budget.maxAiCredits is reserved and must be a positive integer when present");
   }
 
   const rv = raw.review ?? {};

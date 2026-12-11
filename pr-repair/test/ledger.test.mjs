@@ -67,6 +67,43 @@ test("illegal transitions are refused", () => {
   assert.throws(() => transition(failed, r.entry.nonce, "published"), /cannot move from failed/);
 });
 
+test("the 61st model task in 30 days is refused and older entries do not count", () => {
+  const lim = { ...limits, dailyModelTasks: 500, monthlyModelTasks: 60 };
+  const now = "2026-11-07T10:00:00.000Z";
+  let l = emptyLedger();
+  const settle = (r) => transition(transition(r.ledger, r.entry.nonce, "publishing"), r.entry.nonce, "published");
+  // Old relative to the in-window reservations, not only relative to the refusal.
+  const recentAt = new Date(Date.parse(now) - 10 * 86400000).toISOString();
+  const oldAt = new Date(Date.parse(recentAt) - 31 * 86400000).toISOString();
+  for (let i = 0; i < 5; i++) l = settle(reserve(l, task("repair", 900 + i), lim, oldAt));
+  for (let i = 0; i < 60; i++) {
+    const r = reserve(l, task(i % 2 ? "review" : "repair", i + 1), lim, recentAt);
+    assert.ok(r.entry, `task ${i + 1} is inside the monthly budget`);
+    l = settle(r);
+  }
+  const body = encodeLedger(l);
+  assert.ok(Buffer.byteLength(body) <= 60000, `ledger is ${Buffer.byteLength(body)} bytes, over the 60 KB cap`);
+  const refused = reserve(l, task("repair", 80), lim, now);
+  assert.equal(refused.entry, undefined);
+  assert.equal(refused.exhausted, true);
+  const resumes = new Date(Date.parse(recentAt) + 30 * 86400000).toISOString().slice(0, 10);
+  assert.equal(refused.reason, `monthly model budget used; resumes ${resumes}`);
+  assert.equal(l.entries.length, 65, "a refused reservation is not stored");
+  assert.ok(reserve(l, task("sync", 80), lim, now).entry, "trusted sync is not a model task");
+  const aged = { ...emptyLedger(), entries: l.entries.filter((e) => e.createdAt === oldAt) };
+  assert.ok(reserve(aged, task("review", 1), lim, now).entry, "entries older than 30 days do not count");
+});
+
+test("monthlyModelTasks defaults to 60 and must be an integer from 1 to 500", () => {
+  assert.equal(parsePolicy(rawPolicy()).repair.limits.monthlyModelTasks, 60);
+  const set = (n) => parsePolicy({ ...rawPolicy(), repair: { ...rawPolicy().repair, limits: { monthlyModelTasks: n } } });
+  assert.equal(set(1).repair.limits.monthlyModelTasks, 1);
+  assert.equal(set(500).repair.limits.monthlyModelTasks, 500);
+  assert.throws(() => set(0), /monthlyModelTasks/);
+  assert.throws(() => set(501), /monthlyModelTasks/);
+  assert.throws(() => set(1.5), /monthlyModelTasks/);
+});
+
 test("prune keeps open pull requests' budgets", () => {
   let l = emptyLedger();
   for (const root of [1, 2]) {

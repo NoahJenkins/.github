@@ -159,7 +159,14 @@ the branch head carries its `PR-Repair-Nonce`; otherwise it fails. Ambiguous
 writes are never replayed.
 
 Default limits (`repair.limits`): 2 repairs and 4 reviews per original, 1
-trusted sync per head, 6 model tasks per UTC day.
+trusted sync per head, 6 model tasks per UTC day, and 60 model tasks in any
+rolling 30 days (`monthlyModelTasks`, an integer from 1 to 500). That count
+is every repair and review reservation, including failed and expired ones.
+Trusted syncs do not count, and entries older than 30 days do not count.
+When the window is full, `reserve` refuses the task and the pull request
+shows `exhausted` with detail `monthly model budget used; resumes YYYY-MM-DD`
+(UTC), the day the oldest counted reservation ages out. The cap keeps a full
+window inside the ledger comment's 60 KB limit.
 
 ## Inference
 
@@ -176,7 +183,10 @@ usage. The model never runs anything; its final answer is parsed as data.
 different model family reviews each repair. Each ledger reservation records the
 model it used.
 
-`inference.budget` caps model calls per task and output tokens. If the
+`inference.budget` caps model calls per task and output tokens.
+`inference.budget.maxAiCredits` is reserved and is not enforced: nothing reads
+it. Spend stops at `maxCalls`, `maxOutputTokens`, the daily task cap, and
+`repair.limits.monthlyModelTasks`. If the
 transport, model, budget, endpoint, or credential is missing, the plan reports
 `missing-configuration` and reserves nothing. The credential's presence comes
 from the credential-only `preflight` job.
@@ -252,11 +262,11 @@ review, or merge.
 | `eligibility.updates` | `{ecosystem: "all" \| "non-major"}`. Unlisted ecosystems are out of scope. |
 | `eligibility.authors`, `securityMajors`, `maxChangedFiles` | Bot authors, security-major exception, file cap. |
 | `repair.editable`, `repair.protected`, `repair.context` | Model-editable globs; extra protected globs; extra context for the model. |
-| `repair.maxFiles`, `maxBytes`, `limits` | Proposal size and attempt budgets. |
+| `repair.maxFiles`, `maxBytes`, `limits` | Proposal size and attempt budgets. `limits.monthlyModelTasks` (default 60, max 500) is the 30-day model-task cap. |
 | `runtimes[]` | Runtime contract (above). |
 | `validation.image` | Digest-pinned image, or `runtime:<name>` to validate on the requested runtime. |
 | `validation.setup`, `lockfile`, `install`, `commands`, `dockerBuilds`, `env` | Trusted setup (image build), lockfile regeneration, install, checks (`--network=none`), image builds, plain env. |
-| `inference.*` | Transport (`openai-compatible`), model (one id or `{repair, review}`), endpoint, budget. |
+| `inference.*` | Transport (`openai-compatible`), model (one id or `{repair, review}`), endpoint, budget. `budget.maxAiCredits` is reserved and not enforced. |
 | `review.requireCodex`, `agentLogins`, `originals` | Codex signoff, agent logins whose obsolete threads may be resolved, review for originals. |
 | `merge.originals` | Let pr-repair merge green originals (otherwise the existing workflow does). |
 | `merge.approve` | `none`, `app`, or `approver-token` (the caller passes the approver token to plan only). |
