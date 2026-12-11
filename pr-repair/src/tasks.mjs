@@ -17,6 +17,27 @@ import { findStateIssue, loadLedger, saveLedger } from "./reconcile.mjs";
 import { REVIEW_CHECK, failedJobIds } from "./signals.mjs";
 import { runOpenAI, TransportError } from "./transport-openai.mjs";
 
+const LOG_PATH = /(?:^|[^\w.@+/-])((?:[\w.@+-]+\/)*[\w.@+-]+\.(?:[cm]?[jt]sx?|mjs|cjs|py|go|rb|rs|java|kt|php|sh|yml|yaml|json|toml|css|scss|html|vue|svelte|md))(?::\d+)?\b/g;
+
+// Paths named by a failed check log. node_modules and traversals are not
+// repository paths the model can be asked about.
+export function pathsInLog(text) {
+  const out = new Set();
+  for (const m of String(text ?? "").matchAll(LOG_PATH)) {
+    const p = m[1].replace(/^\.?\//, "");
+    if (!p || p.length > 240 || p.split("/").some((part) => part === ".." || part === "node_modules")) continue;
+    out.add(p);
+  }
+  return [...out];
+}
+
+// Paths the model may not edit: outside repair.editable, or protected (tests,
+// workflows, instructions). The editable list itself is not widened.
+export function outsideEditable(paths, policy) {
+  const allowed = (p) => matchesAny(p, policy.repair.editable) && !matchesAny(p, policy.repair.protected ?? []);
+  return [...new Set(paths)].filter((p) => typeof p === "string" && p && !allowed(p)).sort().slice(0, 20);
+}
+
 export function checkTask(task, policy) {
   const keys = ["nonce", "kind", "root", "target", "head", "base", "rootHead", "policyDigest"];
   if (Object.keys(task ?? {}).some((k) => ![...keys, "feedback"].includes(k))) throw new Error("task has unexpected fields");
@@ -201,6 +222,35 @@ function feedbackOf(validated) {
   return { reasons: (validated.reasons ?? []).slice(0, 10), failing: failing.slice(0, 3) };
 }
 
+// Best-effort. A missing log must not stop the empty proposal from being recorded.
+async function failingPathsOutsideEditable(ctx, task) {
+  const { gh, repo, policy } = ctx;
+  const found = [];
+  try {
+    const checks = await gh.paginate(`/repos/${repo}/commits/${task.head}/check-runs?filter=latest`, { key: "check_runs" });
+    for (const job of failedJobIds(checks, policy.ci.requiredChecks, policy.ci.checkAppId).slice(0, 4)) {
+      try {
+        const log = await gh.get(`/repos/${repo}/actions/jobs/${job.id}/logs`, { raw: true, maxBytes: 512 * 1024 });
+        if (typeof log === "string") found.push(...pathsInLog(log));
+      } catch {
+        // The attempt is still consumed; the next one just lacks this path.
+      }
+    }
+    const review = checks.filter((c) => c.name === REVIEW_CHECK && c.app?.id === ctx.appId).sort((a, b) => b.id - a.id)[0];
+    if (review?.output?.text) {
+      try {
+        const report = JSON.parse(review.output.text);
+        for (const f of report.findings ?? []) if (typeof f.file === "string") found.push(f.file);
+      } catch {
+        // Review text that is not the report is ignored.
+      }
+    }
+  } catch {
+    return [];
+  }
+  return outsideEditable(found, policy);
+}
+
 export async function runPublish(ctx, task, { proposalDir, validatedDir }) {
   const { gh, repo, policy } = ctx;
   checkTask(task, policy);
@@ -259,7 +309,17 @@ export async function runPublish(ctx, task, { proposalDir, validatedDir }) {
     const p = verifySeal(readJson(join(proposalDir, "proposal.json")));
     if (p.digest !== validated.proposalDigest) return failWith("validation did not check this proposal");
   }
-  if (!validated.passed) return failWith("candidate validation failed", feedbackOf(validated));
+  if (!validated.passed) {
+    const feedback = feedbackOf(validated);
+    if ((validated.reasons ?? []).includes(NO_CHANGE)) {
+      const outside = await failingPathsOutsideEditable(ctx, task);
+      if (outside.length) feedback.outsideEditable = outside;
+      feedback.note = outside.length
+        ? `${NO_CHANGE}. Failing paths outside the editable list: ${outside.join(", ")}. Fix the root cause within the editable paths; do not edit those files.`
+        : NO_CHANGE;
+    }
+    return failWith("candidate validation failed", feedback);
+  }
 
   // Trusted re-admission against the authenticated head, independent of the validator job.
   const req = await originalRequest(gh, repo, policy, task.base, task.rootHead);

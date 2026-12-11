@@ -265,11 +265,29 @@ test("findings only in files the model may not edit go to a maintainer, unpaid",
   assert.equal(decide(snap({ replacement: replacement({ codex: "findings", findingFiles: [outside], ci: red }), targetHead: H("2"), marks: { rerun: true } })).action, "repair");
 });
 
-test("a repair that proposed no change ends paid work on that head", () => {
-  const d = decide(snap({ replacement: replacement({ codex: "findings" }), targetHead: H("2"), emptyRepairOnHead: true }));
-  assert.deepEqual([d.state, d.action], ["needs-human", "none"]);
-  const r = decide(snap({ original: { ...snap().original, ci: red }, marks: { rerun: true }, emptyRepairOnHead: true }));
-  assert.deepEqual([r.state, r.action], ["needs-human", "none"]);
+test("an empty proposal spends the attempt and the next one hears which paths it may not edit", () => {
+  const outside = ["src/a.test.ts"];
+  const base = { marks: { rerun: true }, original: { ...snap().original, ci: red }, emptyRepairOnHead: true, emptyRepairOutside: outside };
+  const first = decide(snap(base));
+  assert.equal(first.action, "repair");
+  assert.match(first.detail, /reserving repair 1\/2/);
+  assert.match(first.detail, /previous proposal changed nothing/);
+  assert.match(first.detail, /src\/a\.test\.ts/);
+  const again = decide(snap({ ...base, usage: use({ repair: 1 }) }));
+  assert.match(again.detail, /reserving repair 2\/2/);
+  const done = decide(snap({ ...base, usage: use({ repair: 2 }) }));
+  assert.deepEqual([done.state, done.action], ["needs-human", "none"]);
+  assert.match(done.detail, /attempts are used \(2\/2\)/);
+  assert.match(done.detail, /changed nothing/);
+  // Metriks sets repairPerPr to 3. The cap stays the policy's, and needs-human waits for it.
+  const p = policy((raw) => ({ ...raw, repair: { ...raw.repair, limits: { repairPerPr: 3 } } }));
+  const wide = { ...base, policy: p, limits: p.repair.limits };
+  assert.equal(decide(snap({ ...wide, usage: use({ repair: 2 }) })).action, "repair");
+  assert.equal(decide(snap({ ...wide, usage: use({ repair: 3 }) })).state, "needs-human");
+  // Findings only in files repair may not edit still stop before another paid attempt.
+  const held = decide(snap({ replacement: replacement({ codex: "findings", findingFiles: ["docs/TODO.md"] }), targetHead: H("2"), emptyRepairOnHead: true, usage: use({ repair: 1 }) }));
+  assert.equal(held.state, "needs-human");
+  assert.match(held.detail, /may not edit/);
 });
 
 // ark: protection requires up-to-date branches, pr-repair merges originals, and

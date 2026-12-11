@@ -123,15 +123,23 @@ export function decide(s) {
     const why = ci.state === "failure" ? `failed ${ci.failed.join(", ")}` : "blocking review findings";
     // Paid repair only where the model can act: Metriks #183 spent three
     // attempts on findings in docs the model may not edit.
-    if (s.emptyRepairOnHead) return out("needs-human", "none", `${label} ${why}; a repair of this head proposed no change, so a maintainer decides next.`);
     if (ci.state !== "failure" && r.findingFiles?.length) {
       const editable = (f) => matchesAny(f, policy.repair.editable) && !matchesAny(f, policy.repair.protected ?? []);
       if (!r.findingFiles.some(editable)) return out("needs-human", "none", `${label} has review findings only in files repair may not edit (${r.findingFiles.join(", ")}); a maintainer resolves them.`);
     }
-    if (usage.repair >= limits.repairPerPr) return out("exhausted", "none", `${label} ${why}; repair budget used (${usage.repair}/${limits.repairPerPr}).`);
+    // An empty proposal spends the attempt. The next one is told what changed
+    // nothing, including failing paths the model may not edit. needs-human
+    // waits until repairPerPr is used (Metriks sets that to 3).
+    const outside = (s.emptyRepairOutside ?? []).filter((p) => typeof p === "string" && p);
+    const outsideNote = outside.length ? `; failing paths outside the editable list: ${outside.join(", ")}` : "";
+    if (usage.repair >= limits.repairPerPr) {
+      if (s.emptyRepairOnHead) return out("needs-human", "none", `${label} ${why}; repair attempts are used (${usage.repair}/${limits.repairPerPr}) after a proposal that changed nothing${outsideNote}.`);
+      return out("exhausted", "none", `${label} ${why}; repair budget used (${usage.repair}/${limits.repairPerPr}).`);
+    }
     if (s.inferenceGaps.length) return out("missing-configuration", "none", `${label} ${why}. Repair is paused: ${s.inferenceGaps.join("; ")}.`);
     if (usage.todayModel >= limits.dailyModelTasks) return out("waiting-ci", "none", `${label} ${why}; the daily model budget is used. Resumes tomorrow (UTC).`);
-    return out("repairing", "repair", `${label} ${why}; reserving repair ${usage.repair + 1}/${limits.repairPerPr}.`);
+    const prior = s.emptyRepairOnHead ? ` The previous proposal changed nothing${outsideNote}.` : "";
+    return out("repairing", "repair", `${label} ${why}; reserving repair ${usage.repair + 1}/${limits.repairPerPr}.${prior}`);
   }
 
   // Required checks pass on the current head.

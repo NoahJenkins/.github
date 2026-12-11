@@ -95,10 +95,47 @@ test("H1: a failed merged-replacement read fails that evaluation instead of mean
   const w = world();
   const real = realClient(w.gh);
   const gh = Object.create(real);
-  gh.get = (path, o) => (path.includes("state=closed") ? Promise.reject(Object.assign(new Error("boom"), { status: 500 })) : real.get(path, o));
-  const out = await runPlan({ ...w.ctx, gh });
+  gh.get = (path, o) => (path.includes("state=closed") ? Promise.reject(Object.assign(new Error("missing"), { status: 404 })) : real.get(path, o));
+  const ctx = { ...w.ctx, gh };
+  const out = await runPlan(ctx);
   assert.equal(out.rows[0].state, "needs-human");
   assert.match(out.rows[0].detail, /evaluation failed/);
+  assert.equal(w.gh.pulls.get(167).state, "open");
+  assert.equal(ctx.failed, true);
+});
+
+test("a transient evaluation failure retries on the next run without spending an attempt", async () => {
+  const w = world();
+  const real = realClient(w.gh);
+  const gh = Object.create(real);
+  const fail = (message, status) => (path, o) => (path.includes("state=closed") ? Promise.reject(Object.assign(new Error(message), status ? { status } : {})) : real.get(path, o));
+  gh.get = fail("fetch failed");
+  const ctx = { ...w.ctx, gh };
+  const first = await runPlan(ctx);
+  assert.equal(first.rows[0].state, "waiting-ci");
+  assert.match(first.rows[0].detail, /evaluation failed: fetch failed/);
+  assert.match(first.rows[0].detail, /retrying on the next run without using an attempt \(1\/3\)/);
+  assert.equal(ctx.failed, undefined);
+  assert.equal(first.tasks.length, 0);
+  ctx.now = new Date(Date.now() + 60_000).toISOString();
+  const second = await runPlan(ctx);
+  assert.match(second.rows[0].detail, /\(2\/3\)/);
+  gh.get = fail("GitHub GET /repos/o/r/pulls -> 503", 503);
+  ctx.gh = gh;
+  ctx.now = new Date(Date.now() + 120_000).toISOString();
+  const third = await runPlan(ctx);
+  assert.match(third.rows[0].detail, /\(3\/3\)/);
+  assert.notEqual(third.rows[0].state, "needs-human");
+  assert.equal(ctx.failed, undefined);
+  ctx.now = new Date(Date.now() + 180_000).toISOString();
+  const fourth = await runPlan(ctx);
+  assert.equal(fourth.rows[0].state, "needs-human");
+  assert.match(fourth.rows[0].detail, /3 transient failures/);
+  assert.equal(ctx.failed, true);
+  assert.equal(w.gh.pulls.get(167).state, "open");
+  const { readLedger, MARKER } = await import("../src/ledger.mjs");
+  const ledger = readLedger(w.gh.comments.filter((c) => c.body.startsWith(MARKER)), w.gh.botId).ledger;
+  assert.equal(ledger.entries.filter((e) => e.kind === "repair").length, 0, "a transient read spends no repair attempt");
 });
 
 test("M3: with nothing eligible, plan skips production, workflow, and config reads and rewrites nothing", async () => {
