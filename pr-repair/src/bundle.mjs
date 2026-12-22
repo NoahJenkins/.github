@@ -4,6 +4,9 @@ import { mkdirSync, writeFileSync, readdirSync, lstatSync, readFileSync } from "
 import { dirname, join } from "node:path";
 import { assertPath, assertText, digest } from "./digest.mjs";
 
+// Written by prepare for a review: the required check results on its head.
+export const REQUIRED_CHECKS_FILE = "required-checks.json";
+
 const MAX_FILE = 2 * 1024 * 1024;
 const MAX_TOTAL = 8 * 1024 * 1024;
 const MAX_FILES = 192;
@@ -77,6 +80,9 @@ export function promptFor(kind, task) {
     `You independently review one automated dependency change (pull request #${task.target}, head ${task.head}, base ${task.base}).`,
     "Use read_data to read input.json first, then every changed base/ and head/ file (including manifests and lockfiles) and every evidence/ file.",
     "Report blocking problems: security issues, supply-chain risk, a reverted or lowered update, weakened tests or assertions, runtime incompatibility, or a clear regression.",
+    `evidence/${REQUIRED_CHECKS_FILE} is written by the controller: the result of each required check on this exact head.`,
+    "A declared peer or engine range that excludes the new version is not blocking by itself when every required check there is success: report it as low. It is blocking when you can name a concrete failure that those checks would not catch.",
+    "Passing checks do not excuse any other blocking problem.",
     'Return only JSON, without Markdown fences: {"verdict":"approve"|"request_changes"|"blocked","summary":"under 80 words","coveredFiles":[every changed file path],"findings":[{"severity":"critical"|"high"|"medium"|"low"|"info","file":"changed file path","message":"actionable text"}]}.',
     "Approve only with full coverage and no critical, high, or medium finding. If input is missing or safety is uncertain, return blocked.",
     SECURITY,

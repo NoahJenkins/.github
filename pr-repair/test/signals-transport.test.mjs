@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { createServer } from "node:http";
-import { ciState, classifyThreads, environmentFailure, reviewResult, REVIEW_CHECK } from "../src/signals.mjs";
+import { ciState, classifyThreads, environmentFailure, requiredCheckResults, reviewResult, REVIEW_CHECK } from "../src/signals.mjs";
 import { runOpenAI, isVercelGateway } from "../src/transport-openai.mjs";
 import { emptyLedger } from "../src/ledger.mjs";
 import { sanitizeLog } from "../src/digest.mjs";
@@ -78,7 +78,7 @@ test("transport: tool loop then JSON answer; sends only the configured model and
     assert.deepEqual(r.result, { files: [] });
     assert.equal(f.seen[0].body.model, "provider/model");
     assert.equal(f.seen[0].headers.authorization, "Bearer k");
-    assert.equal(JSON.parse(f.seen[1].body.messages.at(-1).content).content, '{"x":1}');
+    assert.equal(JSON.parse(f.seen[1].body.messages.find((m) => m.role === "tool").content).content, '{"x":1}');
   } finally { f.close(); }
 });
 
@@ -107,7 +107,7 @@ test("transport: call, token, and time budgets stop the loop", async () => {
   try {
     await assert.rejects(call(loop.endpoint), (e) => e.category === "budget" && /call limit 3/.test(e.message));
     assert.equal(loop.seen.length, 3);
-    assert.deepEqual(loop.seen.map((x) => x.body.tool_choice), ["auto", "auto", "none"]);
+    assert.deepEqual(loop.seen.map((x) => x.body.tool_choice), ["auto", "none", "none"], "the answer is due one call early, which leaves one correction");
   } finally { loop.close(); }
   const greedy = await fake((n, b, res) => reply(res, 200, msg({ content: null, tool_calls: [{ id: "1", type: "function", function: { name: "read_data", arguments: '{"operation":"list"}' } }] }, "tool_calls", { prompt_tokens: 1, completion_tokens: 100 })));
   try {
@@ -121,15 +121,44 @@ test("transport: call, token, and time budgets stop the loop", async () => {
 
 // Metriks #186: the reviewer read files on all 16 allowed calls and never
 // answered, so the paid attempt ended with nothing.
-test("transport: the last allowed call withholds tools and asks for the answer", async () => {
+test("transport: the answer is due before the call budget ends, without tools", async () => {
   const f = await fake((n, b, res) => reply(res, 200, b.tool_choice === "none" ? msg({ content: '{"files":[]}' }) : msg({ content: null, tool_calls: [{ id: String(n), type: "function", function: { name: "read_data", arguments: '{"operation":"list"}' } }] }, "tool_calls")));
   try {
     const r = await call(f.endpoint);
     assert.deepEqual(r.result, { files: [] });
-    assert.equal(f.seen.length, 3);
-    assert.match(f.seen[2].body.messages.at(-1).content, /final/i);
-    assert.equal(f.seen[2].body.messages.at(-1).role, "user");
+    assert.equal(f.seen.length, 2);
+    assert.match(f.seen[1].body.messages.at(-1).content, /final/i);
+    assert.equal(f.seen[1].body.messages.at(-1).role, "user");
   } finally { f.close(); }
+});
+
+// ark #223: a review ended in prose, and the paid attempt was lost.
+test("transport: an answer that is not JSON gets one correction inside the call budget", async () => {
+  const read = msg({ content: null, tool_calls: [{ id: "1", type: "function", function: { name: "read_data", arguments: '{"operation":"list"}' } }] }, "tool_calls");
+  const f = await fake((n, b, res) => reply(res, 200, [read, msg({ content: "Looks fine to me." }), msg({ content: '{"files":[]}' })][n - 1]));
+  try {
+    const r = await call(f.endpoint);
+    assert.deepEqual(r.result, { files: [] });
+    assert.equal(r.usage.requests, 3, "the correction is counted");
+    assert.deepEqual(f.seen[2].body.messages.slice(-2).map((m) => m.role), ["assistant", "user"]);
+    assert.match(f.seen[2].body.messages.at(-1).content, /not valid JSON/);
+  } finally { f.close(); }
+  for (const [maxCalls, expected] of [[5, 2], [1, 1]]) {
+    const bad = await fake((n, b, res) => reply(res, 200, msg({ content: "I fixed it!" })));
+    try {
+      await assert.rejects(call(bad.endpoint, { budget: { ...budget, maxCalls: { repair: maxCalls } } }), (e) => e.category === "malformed_output");
+      assert.equal(bad.seen.length, expected, "one correction at most, and never past maxCalls");
+    } finally { bad.close(); }
+  }
+});
+
+test("reviewers see the latest result of each required check from the expected app", () => {
+  const run = (id, name, conclusion, app = 15368) => ({ id, name, status: conclusion ? "completed" : "in_progress", conclusion, app: { id: app } });
+  assert.deepEqual(requiredCheckResults([run(1, "verify", "failure"), run(2, "verify", "success"), run(3, "e2e", null), run(4, "lint", "success", 999), run(5, "other", "success")], ["verify", "e2e", "lint"], 15368), [
+    { name: "verify", result: "success" },
+    { name: "e2e", result: "pending" },
+    { name: "lint", result: "missing" },
+  ]);
 });
 
 test("transport: refuses to run without endpoint, key, model, or budget", async () => {

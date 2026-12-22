@@ -77,16 +77,23 @@ export async function runOpenAI({ endpoint, apiKey, model, budget, kind, prompt,
     { role: "system", content: prompt },
     { role: "user", content: "Read input.json first with read_data, then return the required JSON as your final answer." },
   ];
+  // One call stays in reserve to correct an answer that is not JSON. A budget
+  // too small to read, answer, and correct keeps its last call for the answer.
+  const answerBy = maxCalls > 2 ? maxCalls - 1 : maxCalls;
+  let answerOnly = false;
+  let corrected = false;
   for (;;) {
     if (usage.requests >= maxCalls) throw new TransportError("budget", `model call limit ${maxCalls} reached`);
     const remaining = budget.maxOutputTokens - usage.completionTokens;
     if (remaining <= 0) throw new TransportError("budget", "output token budget exhausted");
     if (Date.now() >= deadline) throw new TransportError("timeout", "inference deadline reached");
-    // The last allowed call must answer: a budget spent only on reading
-    // leaves a paid attempt with nothing (Metriks #186 review).
-    const last = usage.requests + 1 === maxCalls;
-    if (last) messages.push({ role: "user", content: "This is your final request and read_data is no longer available. Return the required JSON now from what you have read." });
-    const body = JSON.stringify({ model, messages, tools: [TOOL], tool_choice: last ? "none" : "auto", max_tokens: remaining, ...(gatewayCaching ? { providerOptions: { gateway: { caching: "auto" } } } : {}) });
+    // A budget spent only on reading leaves a paid attempt with nothing
+    // (Metriks #186 review), so the answer is due before the budget ends.
+    if (!answerOnly && usage.requests + 1 >= answerBy) {
+      answerOnly = true;
+      messages.push({ role: "user", content: "This is your final request and read_data is no longer available. Return the required JSON now from what you have read." });
+    }
+    const body = JSON.stringify({ model, messages, tools: [TOOL], tool_choice: answerOnly ? "none" : "auto", max_tokens: remaining, ...(gatewayCaching ? { providerOptions: { gateway: { caching: "auto" } } } : {}) });
     let res;
     for (let attempt = 0; ; attempt++) {
       let wait = retryDelayMs * 2 ** attempt;
@@ -132,7 +139,16 @@ export async function runOpenAI({ endpoint, apiKey, model, budget, kind, prompt,
     const toolCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
     if (!toolCalls.length) {
       if (choice.finish_reason === "length") throw new TransportError("budget", "final answer truncated by the token budget");
-      return { result: parseFinal(msg.content), usage };
+      try {
+        return { result: parseFinal(msg.content), usage };
+      } catch (e) {
+        // Prose around or instead of the JSON (ark #223) gets one correction.
+        if (corrected || usage.requests >= maxCalls) throw e;
+        corrected = true;
+        if (typeof msg.content === "string" && msg.content.trim()) messages.push({ role: "assistant", content: msg.content });
+        messages.push({ role: "user", content: "Your answer was not valid JSON. Return only the required JSON object, with no other text and no Markdown fences." });
+        continue;
+      }
     }
     messages.push({ role: "assistant", content: msg.content ?? null, tool_calls: toolCalls });
     for (const tc of toolCalls) {
