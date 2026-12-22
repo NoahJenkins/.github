@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { FakeGitHub } from "./fake-github.mjs";
@@ -99,6 +99,12 @@ test("#167: failed Bun patch -> trusted sync -> validated replacement -> review 
   const p2 = await runPlan({ ...w.ctx, now: NOW() });
   assert.deepEqual(p2.tasks.map((x) => [x.kind, x.target]), [["review", pub.replacement]]);
   const reviewTask = p2.tasks[0];
+  const { runPrepare } = await import("../src/tasks.mjs");
+  const input = mkdtempSync(join(tmpdir(), "pr-repair-review-"));
+  t.after(() => rmSync(input, { recursive: true, force: true }));
+  await runPrepare({ gh: w.gh, repo: w.gh.repo, policy: w.policy, log: () => {}, appId: w.gh.appId }, reviewTask, input);
+  assert.deepEqual(JSON.parse(readFileSync(join(input, "data/input.json"), "utf8")).evidence, ["evidence/required-checks.json"]);
+  assert.deepEqual(JSON.parse(readFileSync(join(input, "data/evidence/required-checks.json"), "utf8")), { head: replacement.head.sha, requiredChecks: w.policy.ci.requiredChecks.map((name) => ({ name, result: "success" })) }, "the reviewer sees CI on the exact head");
   const files = w.gh.compare(w.main, replacement.head.sha).files.map((f) => f.filename);
   writeFileSync(join(out, "proposal.json"), JSON.stringify(seal({ task: reviewTask, transport: "openai-compatible", model: "deepseek/deepseek-v4-flash", result: { verdict: "approve", summary: "Bun 1.4.4 and its declared fields agree.", coveredFiles: files, findings: [] } })));
   const rev = await runPublish({ gh: w.gh, repo: w.gh.repo, policy: w.policy, log: () => {}, appId: w.gh.appId, botId: w.gh.botId, botLogin: w.gh.botLogin }, reviewTask, { proposalDir: out, validatedDir: join(out, "validated") });

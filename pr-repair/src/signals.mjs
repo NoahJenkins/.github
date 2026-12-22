@@ -23,6 +23,13 @@ export function ciState(checkRuns, required, appId) {
   return { state: "success", failed, missing };
 }
 
+// What a reviewer is told about the required checks on the head it reviews.
+export const requiredCheckResults = (checkRuns, required, appId) =>
+  required.map((name) => {
+    const run = checkRuns.filter((c) => c.name === name && c.app?.id === appId).sort((a, b) => b.id - a.id)[0];
+    return { name, result: !run ? "missing" : run.status !== "completed" ? "pending" : run.conclusion };
+  });
+
 export const failedJobIds = (checkRuns, required, appId) =>
   checkRuns.filter((c) => required.includes(c.name) && c.app?.id === appId && ["failure", "timed_out"].includes(c.conclusion)).map((c) => ({ id: c.id, name: c.name }));
 

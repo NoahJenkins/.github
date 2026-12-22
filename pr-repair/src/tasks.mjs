@@ -6,7 +6,7 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, lstatS
 import { join } from "node:path";
 import { matchesAny } from "../../review-gate/src/glob.mjs";
 import { admit, validateProposalShape } from "./admission.mjs";
-import { loadBundle, promptFor, validateReview, writeBundle } from "./bundle.mjs";
+import { REQUIRED_CHECKS_FILE, loadBundle, promptFor, validateReview, writeBundle } from "./bundle.mjs";
 import { imagePins, isComposeFile, isDockerfile, syncRuntimeFields } from "./contract.mjs";
 import { NO_CHANGE } from "./decide.mjs";
 import { SHA, digest, sanitizeLog, seal, verifySeal } from "./digest.mjs";
@@ -14,7 +14,7 @@ import { REPLACEMENT_PREFIX } from "./eligibility.mjs";
 import { transition } from "./ledger.mjs";
 import { changeSet, driftOverlap, fieldFilesAt, fileAt, originalRequest, treeAt } from "./repo.mjs";
 import { findStateIssue, loadLedger, saveLedger } from "./reconcile.mjs";
-import { REVIEW_CHECK, failedJobIds } from "./signals.mjs";
+import { REVIEW_CHECK, failedJobIds, requiredCheckResults } from "./signals.mjs";
 import { runOpenAI, TransportError } from "./transport-openai.mjs";
 
 const LOG_PATH = /(?:^|[^\w.@+/-])((?:[\w.@+-]+\/)*[\w.@+-]+\.(?:[cm]?[jt]sx?|mjs|cjs|py|go|rb|rs|java|kt|php|sh|yml|yaml|json|toml|css|scss|html|vue|svelte|md))(?::\d+)?\b/g;
@@ -89,6 +89,10 @@ export async function runPrepare(ctx, task, outDir) {
     }
   }
   const evidence = {};
+  if (task.kind === "review") {
+    const checks = await gh.paginate(`/repos/${repo}/commits/${task.head}/check-runs?filter=latest`, { key: "check_runs" });
+    evidence[REQUIRED_CHECKS_FILE] = JSON.stringify({ head: task.head, requiredChecks: requiredCheckResults(checks, policy.ci.requiredChecks, policy.ci.checkAppId) }, null, 2);
+  }
   if (task.kind === "repair") {
     const checks = await gh.paginate(`/repos/${repo}/commits/${task.head}/check-runs?filter=latest`, { key: "check_runs" });
     for (const job of failedJobIds(checks, policy.ci.requiredChecks, policy.ci.checkAppId).slice(0, 4)) {

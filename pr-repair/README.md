@@ -226,7 +226,16 @@ The one transport, `openai-compatible`, calls chat completions at
 `https://ai-gateway.vercel.sh/v1`) with one read-only tool over the curated
 data. On Vercel AI Gateway it asks for automatic prefix caching, because each
 tool round re-sends the growing conversation; cached reads are recorded in the
-usage. The model never runs anything; its final answer is parsed as data.
+usage. The model never runs anything; its final answer is parsed as data. An
+answer that is not JSON gets one correction request inside the same attempt
+and the same budget: with `maxCalls` above 2, the answer is due one call early
+so that the correction always fits.
+
+A review also reads `evidence/required-checks.json`, the result of each
+required check on the head under review. A dependency whose declared peer or
+engine range excludes the new version does not block a review by itself when
+every required check succeeded; a concrete failure those checks would not
+catch still does.
 
 `inference.model` is one model id, or `{"repair": "...", "review": "..."}` so a
 different model family reviews each repair. Each ledger reservation records the
