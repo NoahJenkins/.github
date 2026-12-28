@@ -39,7 +39,9 @@ const t = (s) => Date.parse(s);
 const byCodex = (x) => x?.user?.login === CODEX_BOT;
 
 // requestedAt: ms epoch of our `@codex review`, or null to read existing state only.
-export function codexVerdict({ headSha, comments, reviews, requestedAt = null }) {
+// requestId: comment ID of our latest `@codex review`. An error does not name a
+// commit, so it counts only when it was posted after that comment (IDs increase).
+export function codexVerdict({ headSha, comments, reviews, requestedAt = null, requestId = 0 }) {
   const after = (s) => requestedAt === null || t(s) >= requestedAt;
   const fromCodex = comments.filter(byCodex);
 
@@ -58,9 +60,6 @@ export function codexVerdict({ headSha, comments, reviews, requestedAt = null })
     }
   }
 
-  const errors = fromCodex.filter((c) => after(c.created_at)).map((c) => codexError(c.body)).filter(Boolean);
-  if (errors.length) return { done: true, kind: "error", reason: errors[errors.length - 1] };
-
   for (const c of fromCodex) {
     if (!after(c.created_at) || !RECEIPT_CLEAN_RE.test(c.body || "")) continue;
     const m = (c.body || "").match(RECEIPT_SHA_RE);
@@ -70,6 +69,10 @@ export function codexVerdict({ headSha, comments, reviews, requestedAt = null })
   if (reviews.some((r) => byCodex(r) && r.commit_id === headSha && after(r.submitted_at))) {
     return { done: true, kind: "findings", via: "review" };
   }
+
+  // Last: a result for this commit beats an error from any request.
+  const errors = fromCodex.filter((c) => after(c.created_at) && !(c.id <= requestId)).map((c) => codexError(c.body)).filter(Boolean);
+  if (errors.length) return { done: true, kind: "error", reason: errors[errors.length - 1] };
 
   const activity = fromCodex.some((c) => requestedAt !== null && t(c.updated_at) >= requestedAt);
   return { done: false, running, activity, summaryUnparsed: Boolean(latest?.s.unparsed) };

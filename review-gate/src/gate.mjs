@@ -88,13 +88,13 @@ export async function escalate(ctx, number, sha, state, reason) {
 // With requestedAt, only comments updated since our request are read: every
 // verdict signal after the request is such a comment, and older state was
 // already read before the request was posted.
-async function readCodex(ctx, number, sha, requestedAt) {
+async function readCodex(ctx, number, sha, requestedAt, requestId) {
   const since = requestedAt === null ? "" : `?since=${encodeURIComponent(new Date(requestedAt).toISOString())}`;
   const [comments, reviews] = await Promise.all([
     ctx.gh.paginate(`/repos/${ctx.repo}/issues/${number}/comments${since}`),
     ctx.gh.paginate(`/repos/${ctx.repo}/pulls/${number}/reviews`),
   ]);
-  return codexVerdict({ headSha: sha, comments, reviews, requestedAt });
+  return codexVerdict({ headSha: sha, comments, reviews, requestedAt, requestId });
 }
 
 async function codexAcked(ctx, commentId) {
@@ -108,7 +108,7 @@ async function requestCodex(ctx, number) {
   try {
     const c = await ctx.triggerGh.post(`/repos/${ctx.repo}/issues/${number}/comments`, { body: "@codex review" });
     ctx.log(`requested Codex review (comment ${c.id})`);
-    return { id: c.id, at: Date.parse(c.created_at) };
+    return { id: c.id };
   } catch (e) {
     if (![401, 403, 404].includes(e.status)) throw e;
     return { error: `cannot request Codex (HTTP ${e.status})` };
@@ -120,11 +120,9 @@ export async function waitForCodex(ctx, number, sha) {
   if (existing.done && existing.kind !== "error") return existing;
   if (ctx.dryRun) return { done: false, kind: "error", reason: "dry run: Codex not requested" };
 
+  const requestedAt = Date.now() - 10000;
   let request = await requestCodex(ctx, number);
   if (request.error) return { done: true, kind: "error", reason: request.error };
-  // GitHub's own time for the request, so an error left by an earlier request
-  // is never read as this one's result, whatever the runner's clock says.
-  const requestedAt = request.at;
   let acked = false;
   let reasked = false;
   const start = Date.now();
@@ -133,7 +131,7 @@ export async function waitForCodex(ctx, number, sha) {
     await sleep(pollDelay(Date.now() - start));
     const pr = await ctx.gh.get(`/repos/${ctx.repo}/pulls/${number}`);
     if (pr.state !== "open" || pr.head.sha !== sha) return { done: true, kind: "moved" };
-    const v = await readCodex(ctx, number, sha, requestedAt);
+    const v = await readCodex(ctx, number, sha, requestedAt, request.id);
     if (v.done) return v;
     acked ||= v.running || v.activity || (await codexAcked(ctx, request.id));
     if (!acked && Date.now() - askedAt > TIMING.ack) {

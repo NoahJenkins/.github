@@ -45,15 +45,17 @@ test("poll schedule: first check at 30 s, fast until 6 min, then once a minute",
   assert.ok(TIMING.deadline < 40 * 60000, "the caller job timeout is 40 minutes");
 });
 
-// Runs waitForCodex on a fake clock. `timeline` lists Codex comments by the
-// second they appear, relative to the request; the runner's clock is `skew` s off.
+// Runs waitForCodex on a fake clock. `timeline` lists Codex comments: `at` is
+// the second they appear, relative to the first request, and `id` orders them.
+// Requests get IDs 100, 200, ... The runner's clock is `skew` s off.
 async function replay(t, timeline, skew = 0) {
   const asked = Date.parse("2026-01-01T00:00:00Z");
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: asked + skew * 1000 });
   const elapsed = () => Date.now() - asked - skew * 1000;
   const iso = (s) => new Date(asked + s * 1000).toISOString();
+  const requests = [];
   const fake = {
-    ...ctx(async () => ({ id: 7, created_at: iso(0) })),
+    ...ctx(async () => ({ id: requests.push(elapsed() / 1000) * 100 })),
     gh: {
       get: async (path) => (path.endsWith("/reactions") ? [] : { state: "open", head: { sha: HEAD } }),
       paginate: async (path) => {
@@ -61,7 +63,7 @@ async function replay(t, timeline, skew = 0) {
         const since = Date.parse(new URL(path, "http://x").searchParams.get("since") ?? 0);
         return timeline
           .filter((c) => c.at * 1000 <= elapsed() && asked + c.at * 1000 >= since)
-          .map((c) => ({ user: { login: "chatgpt-codex-connector[bot]" }, body: c.body, created_at: iso(c.at), updated_at: iso(c.at) }));
+          .map((c) => ({ id: c.id, user: { login: "chatgpt-codex-connector[bot]" }, body: c.body, created_at: iso(c.at), updated_at: iso(c.at) }));
       },
     },
   };
@@ -72,19 +74,35 @@ async function replay(t, timeline, skew = 0) {
     if (!verdict) t.mock.timers.tick(1000);
   }
   await run;
-  return { verdict, seconds: Math.round(elapsed() / 1000) };
+  return { verdict, requests, seconds: Math.round(elapsed() / 1000) };
 }
 const CLEAN = `Codex Review: Didn't find any major issues.\n\n**Reviewed commit:** \`${HEAD.slice(0, 10)}\``;
+const ERROR = "Something went wrong. Try again later.";
+const PASS = { done: true, kind: "pass", via: "receipt" };
 
-for (const skew of [0, 8, -8]) {
-  test(`an error from an earlier request is not this request's result (runner clock ${skew} s off)`, async (t) => {
-    const { verdict, seconds } = await replay(t, [{ at: -5, body: "Something went wrong. Try again later." }, { at: 70, body: CLEAN }], skew);
-    assert.deepEqual(verdict, { done: true, kind: "pass", via: "receipt" });
+for (const [at, skew] of [[-5, 0], [-5, 8], [-5, -8], [0, 0]]) {
+  test(`an error from before the request is not its result (posted at ${at} s, runner clock ${skew} s off)`, async (t) => {
+    const { verdict, seconds } = await replay(t, [{ id: 99, at, body: ERROR }, { id: 101, at: 70, body: CLEAN }], skew);
+    assert.deepEqual(verdict, PASS);
     assert.ok(seconds >= 70 && seconds <= 76, `noticed at ${seconds} s`);
   });
 }
 
+test("an error from before the second request does not end its wait", async (t) => {
+  // First run finds when the second request is sent; Codex stays silent.
+  const { requests } = await replay(t, [{ id: 101, at: 10000, body: ERROR }]);
+  const reask = requests[1]; // sent right after a check, which the late error misses
+  t.mock.timers.reset();
+  const { verdict } = await replay(t, [{ id: 199, at: reask + 0.5, body: ERROR }, { id: 201, at: reask + 60, body: CLEAN }]);
+  assert.deepEqual(verdict, PASS);
+});
+
 test("an error after the request still ends the wait", async (t) => {
-  const { verdict } = await replay(t, [{ at: 20, body: "Something went wrong. Try again later." }]);
+  const { verdict } = await replay(t, [{ id: 101, at: 20, body: ERROR }]);
   assert.deepEqual(verdict, { done: true, kind: "error", reason: "Codex reported an error" });
+});
+
+test("a result for this commit beats an error seen in the same check", async (t) => {
+  const { verdict } = await replay(t, [{ id: 101, at: 10, body: ERROR }, { id: 102, at: 20, body: CLEAN }]);
+  assert.deepEqual(verdict, PASS);
 });
