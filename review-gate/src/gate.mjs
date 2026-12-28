@@ -108,7 +108,7 @@ async function requestCodex(ctx, number) {
   try {
     const c = await ctx.triggerGh.post(`/repos/${ctx.repo}/issues/${number}/comments`, { body: "@codex review" });
     ctx.log(`requested Codex review (comment ${c.id})`);
-    return { id: c.id };
+    return { id: c.id, at: Date.parse(c.created_at) };
   } catch (e) {
     if (![401, 403, 404].includes(e.status)) throw e;
     return { error: `cannot request Codex (HTTP ${e.status})` };
@@ -120,9 +120,11 @@ export async function waitForCodex(ctx, number, sha) {
   if (existing.done && existing.kind !== "error") return existing;
   if (ctx.dryRun) return { done: false, kind: "error", reason: "dry run: Codex not requested" };
 
-  const requestedAt = Date.now() - 10000;
   let request = await requestCodex(ctx, number);
   if (request.error) return { done: true, kind: "error", reason: request.error };
+  // GitHub's own time for the request, so an error left by an earlier request
+  // is never read as this one's result, whatever the runner's clock says.
+  const requestedAt = request.at;
   let acked = false;
   let reasked = false;
   const start = Date.now();
