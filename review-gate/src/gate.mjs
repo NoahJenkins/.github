@@ -15,12 +15,12 @@ const MIN = 60000;
 // caller job has timeout-minutes: 40. The backup is also capped by the time
 // actually left, and is retried only when enough remains.
 export const TIMING = {
-  // The caller job bills every minute it waits. Codex usually answers 2.5-3.5
-  // minutes after the request, so check first at 90 s, then every 15 s until
-  // 6 min, then fall back to once a minute. This cuts the wait overshoot
-  // without raising the request rate for long waits.
-  firstPoll: 90000,
-  fastPoll: 15000,
+  // The pull request waits on this job. Codex usually answers 1-3 minutes
+  // after the request, so check first at 30 s, then every 5 s until 6 min,
+  // then once a minute. Most checks find nothing new and return 304, which
+  // does not count against the hourly request limit (see github.mjs).
+  firstPoll: 30000,
+  fastPoll: 5000,
   fastUntil: 6 * MIN,
   poll: 60000,
   ack: 5 * MIN, // no 👀 from Codex: ask once more (counted from each request)

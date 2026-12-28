@@ -2,11 +2,16 @@ const API = process.env.GITHUB_API_URL || "https://api.github.com";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // dryRun: write calls are logged and skipped; reads still hit the API.
-export function githubClient(token, { dryRun = false, log = console.log } = {}) {
+// JSON reads are conditional: a 304 does not count against the repository's
+// hourly GITHUB_TOKEN request limit, so frequent polling stays cheap.
+export function githubClient(token, { dryRun = false, log = console.log, fetcher = fetch } = {}) {
+  const seen = new Map(); // url -> { etag, text } of the last 200
   async function request(method, path, { body, accept, raw } = {}) {
     const url = path.startsWith("http") ? path : API + path;
+    const conditional = method === "GET" && !raw && !accept;
+    const cached = conditional ? seen.get(url) : undefined;
     for (let attempt = 0; ; attempt++) {
-      const res = await fetch(url, {
+      const res = await fetcher(url, {
         method,
         headers: {
           authorization: `Bearer ${token}`,
@@ -14,6 +19,7 @@ export function githubClient(token, { dryRun = false, log = console.log } = {}) 
           "x-github-api-version": "2022-11-28",
           "user-agent": "review-gate",
           ...(body ? { "content-type": "application/json" } : {}),
+          ...(cached ? { "if-none-match": cached.etag } : {}),
         },
         body: body ? JSON.stringify(body) : undefined,
       });
@@ -24,6 +30,7 @@ export function githubClient(token, { dryRun = false, log = console.log } = {}) 
         await sleep(Math.min(wait, 60000));
         continue;
       }
+      if (cached && res.status === 304) return JSON.parse(cached.text);
       if (!res.ok) {
         const text = await res.text();
         const err = new Error(`${method} ${path} -> ${res.status}: ${text.slice(0, 300)}`);
@@ -31,7 +38,11 @@ export function githubClient(token, { dryRun = false, log = console.log } = {}) 
         throw err;
       }
       if (raw) return res.text();
-      return res.status === 204 ? null : res.json();
+      if (res.status === 204) return null;
+      const text = await res.text();
+      const etag = res.headers.get("etag");
+      if (conditional && etag) seen.set(url, { etag, text });
+      return JSON.parse(text);
     }
   }
 

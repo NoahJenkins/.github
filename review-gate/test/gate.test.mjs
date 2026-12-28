@@ -28,19 +28,19 @@ test("timing budget: Codex plus backup plus margin fit inside the deadline", asy
   const { TIMING } = await import("../src/gate.mjs");
   assert.ok(TIMING.codex + TIMING.backup + TIMING.margin <= TIMING.deadline);
   assert.ok(TIMING.poll >= 45000, "after the fast window, polling stays at one round per minute or slower");
-  assert.ok(TIMING.fastPoll >= 15000 && TIMING.fastUntil <= 6 * 60000, "fast polling is bounded");
+  assert.ok(TIMING.fastPoll >= 5000 && TIMING.fastUntil <= 6 * 60000, "fast polling is bounded");
 });
 
-test("poll schedule: first check at 90 s, fast until 6 min, then once a minute", async () => {
+test("poll schedule: first check at 30 s, fast until 6 min, then once a minute", async () => {
   const { TIMING, pollDelay } = await import("../src/gate.mjs");
   assert.equal(pollDelay(0), TIMING.firstPoll);
-  assert.equal(pollDelay(30000), TIMING.firstPoll - 30000);
+  assert.equal(pollDelay(10000), TIMING.firstPoll - 10000);
   assert.equal(pollDelay(TIMING.firstPoll), TIMING.fastPoll);
   assert.equal(pollDelay(TIMING.fastUntil - 1), TIMING.fastPoll);
   assert.equal(pollDelay(TIMING.fastUntil), TIMING.poll);
-  // Request rounds over the whole Codex window stay within 2x the old fixed schedule.
+  // Request rounds over the whole Codex window stay bounded.
   let elapsed = 0, rounds = 0;
   while (elapsed < TIMING.codex) { elapsed += pollDelay(elapsed); rounds += 1; }
-  assert.ok(rounds <= 2 * Math.ceil(TIMING.codex / 60000), `rounds=${rounds}`);
+  assert.ok(rounds <= 85, `rounds=${rounds}`);
   assert.ok(TIMING.deadline < 40 * 60000, "the caller job timeout is 40 minutes");
 });
