@@ -82,3 +82,22 @@ test("activity after the request counts as acknowledgement", () => {
   const s = summary({ commit_sha: "c".repeat(40), has_unresolved_findings: null, status: "running" }, "2026-11-02T17:21:00Z");
   assert.equal(codexVerdict({ headSha: HEAD, comments: [s], reviews: [], requestedAt: T("2026-11-02T17:20:00Z") }).activity, true);
 });
+
+test("a clean receipt does not pass a commit that Codex also reviewed with findings", () => {
+  const receipt = (at) => comment(`Codex Review: Didn't find any major issues.\n\n**Reviewed commit:** \`${HEAD.slice(0, 10)}\``, at);
+  const review = (at, commit_id = HEAD, user = bot) => ({ user, commit_id, submitted_at: at });
+  const verdict = (at, reviews, comments = []) =>
+    codexVerdict({ headSha: HEAD, comments: [receipt(at), ...comments], reviews, requestedAt: T("2026-11-02T17:10:00Z") });
+  const blocked = { done: true, kind: "findings", via: "review" };
+  assert.deepEqual(verdict("2026-11-02T17:20:00Z", [review("2026-11-02T17:21:00Z")]), blocked, "review after the receipt");
+  assert.deepEqual(verdict("2026-11-02T17:20:00Z", [review("2026-11-02T17:19:00Z")]), blocked, "review before the receipt");
+  assert.deepEqual(verdict("2026-11-02T17:20:00Z", [review("2026-11-02T17:00:00Z")]), blocked, "review before the request");
+
+  // Only Codex's review of this commit counts, and resolving its findings still clears the commit.
+  const clean = { done: true, kind: "pass", via: "receipt" };
+  assert.deepEqual(verdict("2026-11-02T17:20:00Z", []), clean);
+  assert.deepEqual(verdict("2026-11-02T17:20:00Z", [review("2026-11-02T17:19:00Z", "0".repeat(40))]), clean, "another commit");
+  assert.deepEqual(verdict("2026-11-02T17:20:00Z", [review("2026-11-02T17:19:00Z", HEAD, { login: "someone" })]), clean, "another reviewer");
+  const resolved = summary({ commit_sha: HEAD, has_unresolved_findings: false, status: "completed" });
+  assert.deepEqual(verdict("2026-11-02T17:20:00Z", [review("2026-11-02T17:19:00Z")], [resolved]), { done: true, kind: "pass", via: "summary" });
+});
