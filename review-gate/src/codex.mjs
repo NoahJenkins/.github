@@ -60,6 +60,10 @@ export function codexVerdict({ headSha, comments, reviews, requestedAt = null, r
     }
   }
 
+  const oldError = (c) => c.id <= requestId && codexError(c.body) !== null;
+  const errors = fromCodex.filter((c) => after(c.created_at) && !oldError(c)).map((c) => codexError(c.body)).filter(Boolean);
+  if (errors.length) return { done: true, kind: "error", reason: errors[errors.length - 1] };
+
   for (const c of fromCodex) {
     if (!after(c.created_at) || !RECEIPT_CLEAN_RE.test(c.body || "")) continue;
     const m = (c.body || "").match(RECEIPT_SHA_RE);
@@ -70,10 +74,6 @@ export function codexVerdict({ headSha, comments, reviews, requestedAt = null, r
     return { done: true, kind: "findings", via: "review" };
   }
 
-  // Last: a result for this commit beats an error from any request.
-  const errors = fromCodex.filter((c) => after(c.created_at) && !(c.id <= requestId)).map((c) => codexError(c.body)).filter(Boolean);
-  if (errors.length) return { done: true, kind: "error", reason: errors[errors.length - 1] };
-
-  const activity = fromCodex.some((c) => requestedAt !== null && t(c.updated_at) >= requestedAt);
+  const activity = fromCodex.some((c) => requestedAt !== null && t(c.updated_at) >= requestedAt && !oldError(c));
   return { done: false, running, activity, summaryUnparsed: Boolean(latest?.s.unparsed) };
 }

@@ -102,7 +102,7 @@ test("an error after the request still ends the wait", async (t) => {
   assert.deepEqual(verdict, { done: true, kind: "error", reason: "Codex reported an error" });
 });
 
-test("a result for this commit beats an error seen in the same check", async (t) => {
-  const { verdict } = await replay(t, [{ id: 101, at: 10, body: ERROR }, { id: 102, at: 20, body: CLEAN }]);
-  assert.deepEqual(verdict, PASS);
+test("an error from before the request does not count as Codex answering it", async (t) => {
+  const { requests } = await replay(t, [{ id: 99, at: -5, body: ERROR }]);
+  assert.equal(requests.length, 2, "Codex is asked once more");
 });
