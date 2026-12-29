@@ -44,3 +44,59 @@ test("poll schedule: first check at 90 s, fast until 6 min, then once a minute",
   assert.ok(rounds <= 2 * Math.ceil(TIMING.codex / 60000), `rounds=${rounds}`);
   assert.ok(TIMING.deadline < 40 * 60000, "the caller job timeout is 40 minutes");
 });
+
+const APP = "my-factory";
+const factoryGate = async ({ author = `${APP}[bot]`, type = "Bot", labels = [], reviews = [], policy = { factory_app: APP }, additions = 100, filename = "src/a.js" } = {}) => {
+  const { runGate } = await import("../src/gate.mjs");
+  const statuses = [];
+  const pr = { number: 1, state: "open", draft: false, title: "t", body: "", labels: labels.map((name) => ({ name })), user: { login: author, type }, head: { sha: HEAD, ref: "b", repo: { full_name: "o/r" } }, base: { sha: "base" } };
+  await runGate({
+    repo: "o/r", owner: "o", dryRun: true, log: () => {}, policyPath: ".github/review-policy.json",
+    gh: {
+      get: async (path) => (path.includes("/contents/.github/review-policy.json") ? { content: Buffer.from(JSON.stringify(policy)).toString("base64") } : pr),
+      paginate: async (path) => (path.endsWith("/files") ? [{ filename, additions, deletions: 0 }] : path.endsWith("/reviews") ? reviews : []),
+      post: async (path, body) => (path.includes("/statuses/") && statuses.push([path.split("/").at(-1), body.state, body.description]), { id: 1 }),
+      patch: async () => ({}),
+    },
+  }, 1);
+  return statuses;
+};
+const signOff = { user: { login: `${APP}[bot]`, type: "Bot" }, commit_id: HEAD, body: "<!-- factory-sign-off -->\nok" };
+
+test("a factory pull request passes on the factory's sign-off for its head commit, without Codex", async () => {
+  assert.deepEqual(await factoryGate({ reviews: [signOff] }), [[HEAD, "success", "Signed off by the factory's reviewers"]]);
+  assert.deepEqual((await factoryGate({ reviews: [signOff], filename: ".github/workflows/ci.yml" })).at(-1)[1], "success");
+});
+
+test("without a valid sign-off it waits, and never asks Codex", async () => {
+  const waiting = [[HEAD, "pending", "Waiting for the factory's sign-off"]];
+  for (const bad of [
+    [],
+    [{ ...signOff, commit_id: "0".repeat(40) }],
+    [{ ...signOff, body: "ok <!-- factory-sign-off -->" }],
+    [{ ...signOff, user: { login: "someone", type: "User" } }],
+    [{ ...signOff, user: { login: "chatgpt-codex-connector[bot]", type: "Bot" } }],
+    [{ ...signOff, user: { login: APP, type: "User" } }],
+  ]) assert.deepEqual(await factoryGate({ reviews: bad }), waiting);
+});
+
+test("a sign-off counts only on the factory's own pull requests, and only when the policy names the App", async () => {
+  const usual = (statuses) => assert.match(statuses[0][2], /waiting for Codex/);
+  usual(await factoryGate({ reviews: [signOff], author: "someone", type: "User" }));
+  usual(await factoryGate({ reviews: [signOff], author: "other[bot]" }));
+  usual(await factoryGate({ reviews: [signOff], policy: {} }));
+  usual(await factoryGate({ reviews: [signOff], policy: { factory_app: "" } }));
+  usual(await factoryGate({ reviews: [signOff], labels: ["needs-review"] }));
+});
+
+test("a small factory change still passes at once", async () => {
+  assert.match((await factoryGate({ additions: 2 }))[0][2], /^Skipped/);
+});
+
+test("the sweep leaves a pull request that waits for the factory alone", async () => {
+  const { sweepAction } = await import("../src/sweep.mjs");
+  const old = "2026-01-01T00:00:00Z";
+  const action = (description) => sweepAction({ pr: { updated_at: old }, gateStatus: { state: "pending", updated_at: old, description }, now: Date.parse("2026-01-02") });
+  assert.equal(action("Waiting for the factory's sign-off"), null);
+  assert.equal(action("Review: waiting for Codex"), "stalled");
+});

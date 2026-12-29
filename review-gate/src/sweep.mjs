@@ -1,6 +1,6 @@
 // Last line of defence: finds pull requests whose gate never finished or
 // whose auto-merge is blocked, retries the gate twice, then escalates.
-import { CONTEXT, UNAVAILABLE, escalate, loadStateComment, saveStateComment } from "./gate.mjs";
+import { AWAITING_FACTORY, CONTEXT, UNAVAILABLE, escalate, loadStateComment, saveStateComment } from "./gate.mjs";
 
 const MIN = 60000;
 export const SWEEP = { pendingStale: 45 * MIN, missingStale: 30 * MIN, maxRetries: 2 };
@@ -8,6 +8,8 @@ export const SWEEP = { pendingStale: 45 * MIN, missingStale: 30 * MIN, maxRetrie
 export function sweepAction({ pr, gateStatus, now }) {
   if (pr.draft) return null;
   if (!gateStatus) return now - Date.parse(pr.updated_at) > SWEEP.missingStale ? "missing" : null;
+  // The factory reports its own stuck requests.
+  if (gateStatus.state === "pending" && gateStatus.description === AWAITING_FACTORY) return null;
   if (gateStatus.state === "pending" && now - Date.parse(gateStatus.updated_at) > SWEEP.pendingStale) return "stalled";
   if (gateStatus.state === "failure" && gateStatus.description?.startsWith(UNAVAILABLE)) return "unavailable";
   return null;

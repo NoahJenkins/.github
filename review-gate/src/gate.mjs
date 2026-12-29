@@ -9,6 +9,8 @@ import { STATE_MARKER, consecutiveFindingRounds, parseState, renderState } from 
 export const CONTEXT = "review-gate";
 export const ESCALATION_LABEL = "needs-human";
 export const UNAVAILABLE = "Review unavailable";
+export const AWAITING_FACTORY = "Waiting for the factory's sign-off";
+export const FACTORY_MARKER = "<!-- factory-sign-off -->";
 
 const MIN = 60000;
 // codex (20) + backup (12) + margin (1) fit inside the deadline (34); the
@@ -51,6 +53,15 @@ export async function setStatus(ctx, sha, state, description) {
     target_url: ctx.runUrl,
   });
   ctx.log(`status ${state}: ${description}`);
+}
+
+// The factory has its own reviewers. Its sign-off is a review by its App, and GitHub records with it
+// which commit it is for. Nobody else can post as the App.
+export async function factorySignedOff(ctx, number, sha, app) {
+  const reviews = await ctx.gh.paginate(`/repos/${ctx.repo}/pulls/${number}/reviews`);
+  return reviews.some(
+    (r) => r.user?.type === "Bot" && r.user.login === `${app}[bot]` && r.commit_id === sha && r.body?.startsWith(FACTORY_MARKER),
+  );
 }
 
 export async function loadStateComment(ctx, number) {
@@ -278,6 +289,15 @@ export async function runGate(ctx, number) {
   if (c.tier === "skip") {
     await setStatus(ctx, sha, "success", `Skipped: ${c.reason}`);
     return record("none", "skipped", c.reason);
+  }
+
+  // Only for pull requests that the factory opened, and not when someone asks for another review.
+  if (policy.factory_app && pr.user.type === "Bot" && pr.user.login === `${policy.factory_app}[bot]` && !labels.includes(policy.force_review_label)) {
+    if (!(await factorySignedOff(ctx, number, sha, policy.factory_app))) {
+      return setStatus(ctx, sha, "pending", AWAITING_FACTORY); // its review starts this again
+    }
+    await setStatus(ctx, sha, "success", "Signed off by the factory's reviewers");
+    return record("factory", "pass", "signed off by the factory's reviewers");
   }
 
   const tierLabel = c.tier === "always" ? "Always-review" : "Review";

@@ -119,12 +119,32 @@ Rules that keep it safe and stall-free:
    Keys: `skip_paths`, `always_review_paths` (replace defaults),
    `extra_always_review_paths` (add), `small_change_lines`,
    `force_review_label`, `max_rounds`, `allow_actions_major` (default `true`;
-   `false` holds GitHub Actions semver-major pin bumps for a maintainer).
+   `false` holds GitHub Actions semver-major pin bumps for a maintainer),
+   `factory_app` (see [Factory sign-offs](#factory-sign-offs)).
    The policy file always protects itself.
 5. Turn off Codex automatic review for the repository, so Codex reviews only
    what the gate sends it.
 6. Make `review-gate` a required status check, with GitHub Actions as the
    expected source, and let agents queue `gh pr merge --auto --squash`.
+
+### Factory sign-offs
+
+A factory that reviews its own changes would otherwise get the same Codex review twice. With
+`"factory_app": "<app slug>"` in the policy file, a pull request that this GitHub App opened waits for the App's sign-off
+instead: a review by the App that starts with `<!-- factory-sign-off -->`, on the head commit. A new commit needs a new one.
+The `needs-review` label still asks Codex. Small and docs-only changes pass at once, as usual.
+
+The caller must also run when the App posts that review:
+
+```yaml
+on:
+  pull_request_review:
+    types: [submitted]
+# and in the gate job's `if`:
+#   (github.event_name == 'pull_request_review' && github.event.review.user.login == '<app slug>[bot]')
+```
+
+The trust trade-off: whoever holds the App's key can pass the gate on the App's own pull requests.
 
 ### Develop
 
