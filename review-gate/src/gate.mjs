@@ -291,8 +291,10 @@ export async function runGate(ctx, number) {
     return record("none", "skipped", c.reason);
   }
 
-  // Only for pull requests that the factory opened, and not when someone asks for another review.
-  if (policy.factory_app && pr.user.type === "Bot" && pr.user.login === `${policy.factory_app}[bot]` && !labels.includes(policy.force_review_label)) {
+  // Only for pull requests that the factory opened, not when someone asks for another review, and not over
+  // what such a review found on this commit.
+  const contested = state.rounds.filter((r) => r.sha === sha).at(-1)?.result === "findings";
+  if (!contested && policy.factory_app && pr.user.type === "Bot" && pr.user.login === `${policy.factory_app}[bot]` && !labels.includes(policy.force_review_label)) {
     if (!(await factorySignedOff(ctx, number, sha, policy.factory_app))) {
       return setStatus(ctx, sha, "pending", AWAITING_FACTORY); // its review starts this again
     }
